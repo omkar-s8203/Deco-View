@@ -19,6 +19,7 @@ import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import com.decouvertes.decoviews.alerts.VoiceAlerts
 import com.decouvertes.decoviews.ui.screens.DashboardScreen
 import com.decouvertes.decoviews.ui.theme.DecoViewsTheme
 import com.decouvertes.decoviews.usb.UsbBroadcastReceiver
@@ -31,6 +32,9 @@ class MainActivity : ComponentActivity() {
 
     @Inject
     lateinit var usbRepository: UsbRepository
+
+    @Inject
+    lateinit var voiceAlerts: VoiceAlerts
 
     private lateinit var usbReceiver: UsbBroadcastReceiver
 
@@ -69,6 +73,7 @@ class MainActivity : ComponentActivity() {
         }
 
         checkAndRequestPermissions()
+        voiceAlerts.start()
 
         usbReceiver = UsbBroadcastReceiver(usbRepository)
         val filter = IntentFilter().apply {
@@ -93,6 +98,16 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        voiceAlerts.setForeground(true)
+    }
+
+    override fun onStop() {
+        super.onStop()
+        voiceAlerts.setForeground(false)
     }
 
     override fun onDestroy() {

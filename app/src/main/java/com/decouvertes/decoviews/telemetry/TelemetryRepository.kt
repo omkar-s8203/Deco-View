@@ -51,7 +51,8 @@ class TelemetryRepository @Inject constructor() {
     }
 
     fun updateConnectionStatus(isConnected: Boolean) {
-        _droneState.update { it.copy(isConnected = isConnected) }
+        // A heartbeat belongs to one connection; wait for a fresh one after (re)connecting
+        _droneState.update { it.copy(isConnected = isConnected, hasHeartbeat = false) }
     }
 
     fun updateHeartbeat(isArmed: Boolean, flightMode: String) {

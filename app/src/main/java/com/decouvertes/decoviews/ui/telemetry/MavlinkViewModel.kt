@@ -2,6 +2,7 @@ package com.decouvertes.decoviews.ui.telemetry
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.decouvertes.decoviews.alerts.VoiceAlerts
 import com.decouvertes.decoviews.model.CalibrationState
 import com.decouvertes.decoviews.model.CommandResult
 import com.decouvertes.decoviews.model.DroneState
@@ -22,8 +23,15 @@ import javax.inject.Inject
 @HiltViewModel
 class MavlinkViewModel @Inject constructor(
     private val bluetoothMavlinkManager: BluetoothMavlinkManager,
-    private val telemetryRepository: TelemetryRepository
+    private val telemetryRepository: TelemetryRepository,
+    private val voiceAlerts: VoiceAlerts
 ) : ViewModel() {
+
+    /** Spoken alerts on/off (saved), and whether the phone can speak at all. */
+    val voiceAlertsEnabled: StateFlow<Boolean> = voiceAlerts.enabled
+    val voiceAlertsAvailable: StateFlow<Boolean> = voiceAlerts.available
+
+    fun setVoiceAlerts(on: Boolean) = voiceAlerts.setEnabled(on)
 
     val droneState: StateFlow<DroneState> = telemetryRepository.droneState
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), DroneState())

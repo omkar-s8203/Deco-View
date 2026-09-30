@@ -27,6 +27,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.BatteryUnknown
 import androidx.compose.material.icons.automirrored.filled.HelpOutline
+import androidx.compose.material.icons.automirrored.filled.VolumeOff
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -92,6 +94,8 @@ fun DashboardScreen(
     val lightEnabled by videoViewModel.lightEnabled.collectAsState()
     val isStreaming by videoViewModel.isStreaming.collectAsState()
     val droneState by mavlinkViewModel.droneState.collectAsState()
+    val voiceEnabled by mavlinkViewModel.voiceAlertsEnabled.collectAsState()
+    val voiceAvailable by mavlinkViewModel.voiceAlertsAvailable.collectAsState()
 
     var showControlPanel by rememberSaveable { mutableStateOf(false) }
     var controlsVisible by rememberSaveable { mutableStateOf(true) }
@@ -419,6 +423,13 @@ fun DashboardScreen(
                             onVehicleData = { vehicleTab = VehicleTab.DATA },
                             onDroneControl = { vehicleTab = VehicleTab.CONTROL },
                             onMission = { vehicleTab = VehicleTab.MISSION },
+                            voiceEnabled = voiceEnabled,
+                            voiceAvailable = voiceAvailable,
+                            onToggleVoice = {
+                                val on = !voiceEnabled
+                                mavlinkViewModel.setVoiceAlerts(on)
+                                if (!on) show("Voice alerts off")
+                            },
                             modifier = Modifier.align(Alignment.CenterEnd)
                         )
                     }
@@ -717,6 +728,9 @@ private fun CameraSidebar(
     onVehicleData: () -> Unit,
     onDroneControl: () -> Unit,
     onMission: () -> Unit,
+    voiceEnabled: Boolean,
+    voiceAvailable: Boolean,
+    onToggleVoice: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     var moreOpen by remember { mutableStateOf(false) }
@@ -770,6 +784,31 @@ private fun CameraSidebar(
                 MoreMenuItem(Icons.Default.Dashboard, "Vehicle data") { moreOpen = false; onVehicleData() }
                 MoreMenuItem(Icons.Default.Gamepad, "Drone control") { moreOpen = false; onDroneControl() }
                 MoreMenuItem(Icons.Default.Map, "Mission planner") { moreOpen = false; onMission() }
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            if (voiceAvailable) "Voice alerts" else "Voice alerts (no speech engine)",
+                            color = if (voiceAvailable) HudText else HudTextMuted
+                        )
+                    },
+                    leadingIcon = {
+                        Icon(
+                            if (voiceEnabled) Icons.AutoMirrored.Filled.VolumeUp else Icons.AutoMirrored.Filled.VolumeOff,
+                            contentDescription = null,
+                            tint = HudAccent
+                        )
+                    },
+                    trailingIcon = {
+                        Switch(
+                            checked = voiceEnabled,
+                            onCheckedChange = null,
+                            enabled = voiceAvailable,
+                            colors = SwitchDefaults.colors(checkedThumbColor = HudBackground, checkedTrackColor = HudAccent)
+                        )
+                    },
+                    enabled = voiceAvailable,
+                    onClick = onToggleVoice
+                )
                 MoreMenuItem(Icons.AutoMirrored.Filled.HelpOutline, "Quick guide") { moreOpen = false; onHelp() }
             }
         }
@@ -836,6 +875,7 @@ private fun QuickGuideDialog(onDismiss: () -> Unit) {
             ) {
                 GuideRow(Icons.Default.Usb, "Video", "Plug the video receiver into USB and allow access when asked. The live feed appears automatically.")
                 GuideRow(Icons.Default.Bluetooth, "Connect", "Tap CONNECT in the top bar to link to the drone's telemetry over Bluetooth.")
+                GuideRow(Icons.AutoMirrored.Filled.VolumeUp, "Voice alerts", "The phone announces battery levels, lost link, lost GPS, lost video, mode changes and autopilot failsafes. Turn them on or off under MORE.")
                 GuideRow(Icons.Default.Map, "Mission", "Tap MISSION to plan waypoints on the map, write them to the drone and start the mission. Missions can be saved as Mission Planner .waypoints files.")
                 GuideRow(Icons.Default.Gamepad, "Drone control", "Tap CONTROL to change flight modes, test motors, calibrate sensors and more.")
                 GuideRow(Icons.Default.Dashboard, "Vehicle data", "Tap DATA for full telemetry: GPS, battery, sensor health, EKF, vibration, RC input, mission, ADS-B and autopilot messages.")
