@@ -1,15 +1,21 @@
 package com.decouvertes.decoviews.ui.screens
 
+import android.content.Context
 import android.content.pm.ActivityInfo
 import androidx.activity.ComponentActivity
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -17,13 +23,19 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.BatteryUnknown
+import androidx.compose.material.icons.automirrored.filled.HelpOutline
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
@@ -42,6 +54,13 @@ import com.decouvertes.decoviews.ui.theme.*
 import com.decouvertes.decoviews.ui.usb.UsbViewModel
 import com.decouvertes.decoviews.ui.video.VideoViewModel
 import kotlinx.coroutines.delay
+
+private const val PREFS = "ui_prefs"
+private const val KEY_GUIDE_SEEN = "guide_seen"
+private const val CONNECT_TIMEOUT_MS = 15_000L
+
+/** Flight actions that need the pilot to confirm before they are sent. */
+private enum class PendingAction { TAKEOFF, LAND, RTL, DISCONNECT }
 
 @Composable
 fun DashboardScreen(
@@ -70,8 +89,51 @@ fun DashboardScreen(
     val isStreaming by videoViewModel.isStreaming.collectAsState()
     val droneState by mavlinkViewModel.droneState.collectAsState()
 
-    var showControlPanel by remember { mutableStateOf(false) }
+    var showControlPanel by rememberSaveable { mutableStateOf(false) }
+    var controlsVisible by rememberSaveable { mutableStateOf(true) }
     var showGallery by remember { mutableStateOf(false) }
+    var pendingAction by remember { mutableStateOf<PendingAction?>(null) }
+
+    val prefs = remember { context.getSharedPreferences(PREFS, Context.MODE_PRIVATE) }
+    var showGuide by remember { mutableStateOf(!prefs.getBoolean(KEY_GUIDE_SEEN, false)) }
+
+    // --- Feedback messages ---------------------------------------------------
+    var message by remember { mutableStateOf<HudMessage?>(null) }
+    var messageVisible by remember { mutableStateOf(false) }
+    fun show(text: String, kind: HudMessageKind = HudMessageKind.INFO) {
+        message = HudMessage(text, kind)
+        messageVisible = true
+    }
+    LaunchedEffect(message) {
+        val current = message ?: return@LaunchedEffect
+        delay(if (current.kind == HudMessageKind.ERROR) 4000 else 2500)
+        messageVisible = false
+    }
+
+    // --- Connection feedback -------------------------------------------------
+    var isConnecting by remember { mutableStateOf(false) }
+    var userDisconnected by remember { mutableStateOf(false) }
+    var wasConnected by remember { mutableStateOf(droneState.isConnected) }
+
+    LaunchedEffect(isConnecting, droneState.isConnected) {
+        if (!isConnecting) return@LaunchedEffect
+        if (droneState.isConnected) {
+            isConnecting = false
+        } else {
+            delay(CONNECT_TIMEOUT_MS)
+            isConnecting = false
+            show("Couldn't connect. Check that the controller is on and paired over Bluetooth.", HudMessageKind.ERROR)
+        }
+    }
+    LaunchedEffect(droneState.isConnected) {
+        if (droneState.isConnected && !wasConnected) {
+            show("Connected to drone", HudMessageKind.SUCCESS)
+        } else if (!droneState.isConnected && wasConnected && !userDisconnected) {
+            show("Telemetry link lost", HudMessageKind.ERROR)
+        }
+        if (!droneState.isConnected) userDisconnected = false
+        wasConnected = droneState.isConnected
+    }
 
     // Elapsed recording time, reset each time a recording starts
     var recordingSeconds by remember { mutableLongStateOf(0L) }
@@ -83,6 +145,67 @@ fun DashboardScreen(
         }
     }
 
+    // Shutter flash when a photo is saved
+    val flash = remember { Animatable(0f) }
+    var flashTrigger by remember { mutableIntStateOf(0) }
+    LaunchedEffect(flashTrigger) {
+        if (flashTrigger > 0) {
+            flash.snapTo(0.6f)
+            flash.animateTo(0f, tween(350))
+        }
+    }
+
+    // --- Actions ---------------------------------------------------------------
+    fun requireLink(): Boolean {
+        if (!droneState.isConnected) {
+            show("Connect to the drone first: tap CONNECT at the top", HudMessageKind.WARNING)
+        }
+        return droneState.isConnected
+    }
+
+    fun requireVideo(): Boolean {
+        if (!isStreaming) show("No video feed. Connect the camera receiver first.", HudMessageKind.WARNING)
+        return isStreaming
+    }
+
+    fun onLinkChipClick() {
+        when {
+            isConnecting -> Unit
+            !droneState.isConnected -> {
+                isConnecting = true
+                mavlinkViewModel.connect()
+            }
+            droneState.isArmed -> pendingAction = PendingAction.DISCONNECT
+            else -> {
+                userDisconnected = true
+                mavlinkViewModel.disconnect()
+                show("Disconnected")
+            }
+        }
+    }
+
+    fun runConfirmed(action: PendingAction) {
+        when (action) {
+            PendingAction.TAKEOFF -> {
+                mavlinkViewModel.takeoff()
+                show("Takeoff command sent")
+            }
+            PendingAction.LAND -> {
+                mavlinkViewModel.land()
+                show("Land command sent")
+            }
+            PendingAction.RTL -> {
+                mavlinkViewModel.rtl()
+                show("Return-to-launch command sent")
+            }
+            PendingAction.DISCONNECT -> {
+                userDisconnected = true
+                mavlinkViewModel.disconnect()
+                show("Disconnected", HudMessageKind.WARNING)
+            }
+        }
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -90,7 +213,22 @@ fun DashboardScreen(
     ) {
         VideoPreviewRenderer(
             viewModel = videoViewModel,
-            modifier = Modifier.fillMaxSize()
+            modifier = Modifier.fillMaxSize(),
+            onPhotoResult = { saved ->
+                if (saved) {
+                    flashTrigger++
+                    show("Photo saved to gallery", HudMessageKind.SUCCESS)
+                } else {
+                    show("Couldn't save the photo", HudMessageKind.ERROR)
+                }
+            }
+        )
+
+        // Shutter flash
+        Box(
+            Modifier
+                .fillMaxSize()
+                .drawBehind { drawRect(Color.White, alpha = flash.value) }
         )
 
         if (isInPip) {
@@ -101,26 +239,44 @@ fun DashboardScreen(
                 )
             }
         } else {
-            // Scrims keep overlays legible over bright video
+            // Tapping empty video area toggles the controls (clean view).
+            // Buttons drawn above this layer receive their own taps first.
             Box(
                 Modifier
-                    .fillMaxWidth()
-                    .height(96.dp)
-                    .align(Alignment.TopCenter)
-                    .background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.55f), Color.Transparent)))
+                    .fillMaxSize()
+                    .pointerInput(Unit) {
+                        detectTapGestures(onTap = {
+                            controlsVisible = !controlsVisible
+                            if (!controlsVisible) show("Tap anywhere to show the controls")
+                        })
+                    }
             )
-            Box(
-                Modifier
-                    .fillMaxWidth()
-                    .height(110.dp)
-                    .align(Alignment.BottomCenter)
-                    .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.55f))))
-            )
+
+            AnimatedVisibility(visible = controlsVisible, enter = fadeIn(), exit = fadeOut()) {
+                Box(Modifier.fillMaxSize()) {
+                    // Scrims keep overlays legible over bright video
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .height(96.dp)
+                            .align(Alignment.TopCenter)
+                            .background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.55f), Color.Transparent)))
+                    )
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .height(110.dp)
+                            .align(Alignment.BottomCenter)
+                            .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.55f))))
+                    )
+                }
+            }
 
             if (!isStreaming) {
                 NoSignalPanel(
                     usbDevices = usbDevices,
                     onGrant = { usbViewModel.requestPermission(it) },
+                    onShowGuide = { showGuide = true },
                     modifier = Modifier.align(Alignment.Center)
                 )
             } else {
@@ -140,61 +296,152 @@ fun DashboardScreen(
                     .windowInsetsPadding(WindowInsets.safeDrawing)
                     .padding(8.dp)
             ) {
-                TopStatusBar(
-                    droneState = droneState,
-                    isRecording = isRecording,
-                    recordingSeconds = recordingSeconds,
-                    panelOpen = showControlPanel,
-                    onTogglePanel = { showControlPanel = !showControlPanel },
-                    onToggleLink = {
-                        if (droneState.isConnected) mavlinkViewModel.disconnect() else mavlinkViewModel.connect()
-                    },
-                    modifier = Modifier
-                        .align(Alignment.TopStart)
-                        .fillMaxWidth()
-                        .padding(end = 64.dp) // leave room for the camera sidebar
-                )
-
                 AnimatedVisibility(
-                    visible = showControlPanel,
-                    enter = slideInHorizontally { -it } + fadeIn(),
-                    exit = slideOutHorizontally { -it } + fadeOut(),
-                    modifier = Modifier
-                        .align(Alignment.CenterStart)
-                        .padding(top = 56.dp, bottom = 80.dp)
+                    visible = controlsVisible,
+                    enter = fadeIn(),
+                    exit = fadeOut(),
+                    modifier = Modifier.fillMaxSize()
                 ) {
-                    FlightControlPanel(
-                        droneState = droneState,
-                        mavlinkViewModel = mavlinkViewModel,
-                        onCenterGimbal = { videoViewModel.centerGimbal() }
+                    Box(Modifier.fillMaxSize()) {
+                        TopStatusBar(
+                            droneState = droneState,
+                            isConnecting = isConnecting,
+                            isRecording = isRecording,
+                            recordingSeconds = recordingSeconds,
+                            panelOpen = showControlPanel,
+                            onTogglePanel = { showControlPanel = !showControlPanel },
+                            onLinkClick = ::onLinkChipClick,
+                            modifier = Modifier
+                                .align(Alignment.TopStart)
+                                .fillMaxWidth()
+                                .padding(end = 64.dp) // leave room for the camera sidebar
+                        )
+
+                        AnimatedVisibility(
+                            visible = showControlPanel,
+                            enter = slideInHorizontally { -it } + fadeIn(),
+                            exit = slideOutHorizontally { -it } + fadeOut(),
+                            modifier = Modifier
+                                .align(Alignment.CenterStart)
+                                .padding(top = 56.dp, bottom = 80.dp)
+                        ) {
+                            FlightControlPanel(
+                                droneState = droneState,
+                                onArm = {
+                                    if (requireLink()) {
+                                        val arming = !droneState.isArmed
+                                        mavlinkViewModel.arm(arming)
+                                        show(if (arming) "Arm command sent" else "Disarm command sent", HudMessageKind.WARNING)
+                                    }
+                                },
+                                onTakeoff = {
+                                    if (requireLink()) {
+                                        if (droneState.isArmed) pendingAction = PendingAction.TAKEOFF
+                                        else show("Arm the drone first: press and hold ARM", HudMessageKind.WARNING)
+                                    }
+                                },
+                                onLand = { if (requireLink()) pendingAction = PendingAction.LAND },
+                                onRtl = { if (requireLink()) pendingAction = PendingAction.RTL },
+                                onCenterGimbal = {
+                                    videoViewModel.centerGimbal()
+                                    show("Centering gimbal")
+                                }
+                            )
+                        }
+
+                        BottomTelemetry(
+                            droneState = droneState,
+                            modifier = Modifier.align(Alignment.BottomStart)
+                        )
+
+                        CameraSidebar(
+                            isRecording = isRecording,
+                            lightEnabled = lightEnabled,
+                            hasVideo = isStreaming,
+                            onToggleLight = { videoViewModel.toggleActionLight() },
+                            onPhoto = { if (requireVideo()) videoViewModel.triggerPhotoCapture() },
+                            onToggleRecording = {
+                                if (requireVideo()) {
+                                    val wasRecording = isRecording
+                                    videoViewModel.toggleRecording()
+                                    if (wasRecording) show("Video saved to gallery", HudMessageKind.SUCCESS)
+                                    else show("Recording started")
+                                }
+                            },
+                            onGallery = { showGallery = true },
+                            onPip = { videoViewModel.enterPipMode(context) },
+                            onRotate = {
+                                val next = when (activity?.requestedOrientation) {
+                                    ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                                    ActivityInfo.SCREEN_ORIENTATION_PORTRAIT -> ActivityInfo.SCREEN_ORIENTATION_FULL_USER
+                                    else -> ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+                                }
+                                activity?.requestedOrientation = next
+                                show(
+                                    when (next) {
+                                        ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE -> "Screen locked to landscape"
+                                        ActivityInfo.SCREEN_ORIENTATION_PORTRAIT -> "Screen locked to portrait"
+                                        else -> "Screen rotates automatically"
+                                    }
+                                )
+                            },
+                            onHelp = { showGuide = true },
+                            modifier = Modifier.align(Alignment.CenterEnd)
+                        )
+                    }
+                }
+
+                // Things the pilot must always see, even in clean view
+                if (!controlsVisible && isRecording) {
+                    RecordingIndicator(
+                        elapsedSeconds = recordingSeconds,
+                        modifier = Modifier.align(Alignment.TopStart)
                     )
                 }
 
-                BottomTelemetry(
-                    droneState = droneState,
-                    modifier = Modifier.align(Alignment.BottomStart)
-                )
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .padding(top = 56.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    val battery = droneState.batteryRemainingPercent
+                    if (droneState.isConnected && battery in 0..20) {
+                        WarningBanner(
+                            text = if (battery <= 10) "CRITICAL BATTERY $battery% · LAND NOW"
+                            else "LOW BATTERY $battery% · LAND SOON",
+                            color = HudDanger
+                        )
+                    }
 
-                CameraSidebar(
-                    isRecording = isRecording,
-                    lightEnabled = lightEnabled,
-                    onToggleLight = { videoViewModel.toggleActionLight() },
-                    onPhoto = { videoViewModel.triggerPhotoCapture() },
-                    onToggleRecording = { videoViewModel.toggleRecording() },
-                    onPip = { videoViewModel.enterPipMode(context) },
-                    onRotate = {
-                        val current = activity?.requestedOrientation
-                        // Cycle through: Auto (Follow System) -> Landscape -> Portrait
-                        activity?.requestedOrientation = when (current) {
-                            ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
-                            ActivityInfo.SCREEN_ORIENTATION_PORTRAIT -> ActivityInfo.SCREEN_ORIENTATION_FULL_USER
-                            else -> ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
-                        }
-                    },
-                    onGallery = { showGallery = true },
-                    modifier = Modifier.align(Alignment.CenterEnd)
-                )
+                    AnimatedVisibility(
+                        visible = messageVisible,
+                        enter = slideInVertically { -it / 2 } + fadeIn(),
+                        exit = slideOutVertically { -it / 2 } + fadeOut()
+                    ) {
+                        message?.let { HudToast(it, Modifier.padding(horizontal = 72.dp)) }
+                    }
+                }
             }
+        }
+
+        pendingAction?.let { action ->
+            FlightActionDialog(
+                action = action,
+                onConfirm = {
+                    pendingAction = null
+                    runConfirmed(action)
+                },
+                onDismiss = { pendingAction = null }
+            )
+        }
+
+        if (showGuide) {
+            QuickGuideDialog(onDismiss = {
+                showGuide = false
+                prefs.edit().putBoolean(KEY_GUIDE_SEEN, true).apply()
+            })
         }
 
         if (showGallery) {
@@ -206,11 +453,12 @@ fun DashboardScreen(
 @Composable
 private fun TopStatusBar(
     droneState: DroneState,
+    isConnecting: Boolean,
     isRecording: Boolean,
     recordingSeconds: Long,
     panelOpen: Boolean,
     onTogglePanel: () -> Unit,
-    onToggleLink: () -> Unit,
+    onLinkClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     Row(
@@ -218,13 +466,28 @@ private fun TopStatusBar(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        HudIconButton(
+        // Labelled pill so first-time users know where the flight controls are
+        Surface(
             onClick = onTogglePanel,
-            icon = if (panelOpen) Icons.Default.Close else Icons.Default.Flight,
-            description = if (panelOpen) "Hide flight controls" else "Show flight controls",
-            active = panelOpen,
-            size = 44.dp
-        )
+            shape = RoundedCornerShape(50),
+            color = if (panelOpen) HudAccent else HudGlass,
+            border = BorderStroke(1.dp, if (panelOpen) HudAccent else HudGlassBorder)
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                val tint = if (panelOpen) HudBackground else HudText
+                Icon(
+                    if (panelOpen) Icons.Default.Close else Icons.Default.Flight,
+                    contentDescription = null,
+                    tint = tint,
+                    modifier = Modifier.size(18.dp)
+                )
+                Text(if (panelOpen) "CLOSE" else "FLIGHT", style = HudValueSmall, color = tint)
+            }
+        }
 
         Row(
             modifier = Modifier
@@ -234,10 +497,15 @@ private fun TopStatusBar(
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             StatusChip(
-                icon = if (droneState.isConnected) Icons.Default.BluetoothConnected else Icons.Default.BluetoothDisabled,
-                text = if (droneState.isConnected) "LINK" else "CONNECT",
+                icon = if (droneState.isConnected) Icons.Default.BluetoothConnected else Icons.Default.Bluetooth,
+                text = when {
+                    droneState.isConnected -> "LINK OK"
+                    isConnecting -> "CONNECTING…"
+                    else -> "CONNECT"
+                },
                 color = if (droneState.isConnected) HudOk else HudAccent,
-                onClick = onToggleLink
+                loading = isConnecting,
+                onClick = onLinkClick
             )
 
             if (droneState.isConnected) {
@@ -254,7 +522,7 @@ private fun TopStatusBar(
                         color = HudWarn
                     )
                 } else {
-                    StatusChip(icon = Icons.Default.HourglassEmpty, text = "NO HEARTBEAT", color = HudTextMuted)
+                    StatusChip(icon = Icons.Default.HourglassEmpty, text = "WAITING FOR DRONE", color = HudTextMuted)
                 }
 
                 val battery = droneState.batteryRemainingPercent
@@ -266,7 +534,7 @@ private fun TopStatusBar(
                 }
                 StatusChip(
                     icon = when {
-                        battery < 0 -> Icons.Default.BatteryUnknown
+                        battery < 0 -> Icons.AutoMirrored.Filled.BatteryUnknown
                         battery <= 20 -> Icons.Default.BatteryAlert
                         battery <= 60 -> Icons.Default.Battery4Bar
                         else -> Icons.Default.BatteryFull
@@ -311,9 +579,13 @@ private fun gpsFixLabel(fixType: Int) = when {
 @Composable
 private fun FlightControlPanel(
     droneState: DroneState,
-    mavlinkViewModel: MavlinkViewModel,
+    onArm: () -> Unit,
+    onTakeoff: () -> Unit,
+    onLand: () -> Unit,
+    onRtl: () -> Unit,
     onCenterGimbal: () -> Unit
 ) {
+    val linked = droneState.isConnected
     Column(
         modifier = Modifier
             .hudGlass(RoundedCornerShape(20.dp), strong = true)
@@ -323,7 +595,7 @@ private fun FlightControlPanel(
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         HoldToConfirmButton(
-            onConfirmed = { mavlinkViewModel.arm(!droneState.isArmed) },
+            onConfirmed = onArm,
             icon = if (droneState.isArmed) Icons.Default.LockOpen else Icons.Default.Lock,
             label = if (droneState.isArmed) "DISARM" else "ARM",
             description = if (droneState.isArmed) "Disarm" else "Arm",
@@ -333,29 +605,73 @@ private fun FlightControlPanel(
         HorizontalDivider(color = HudGlassBorder, modifier = Modifier.width(48.dp))
 
         HudIconButton(
-            onClick = { mavlinkViewModel.takeoff() },
+            onClick = onTakeoff,
             icon = Icons.Default.FlightTakeoff,
             description = "Takeoff",
             label = "TAKEOFF",
-            enabled = droneState.isArmed
+            dimmed = !linked || !droneState.isArmed
         )
         HudIconButton(
-            onClick = { mavlinkViewModel.land() },
+            onClick = onLand,
             icon = Icons.Default.FlightLand,
             description = "Land",
-            label = "LAND"
+            label = "LAND",
+            dimmed = !linked
         )
         HudIconButton(
-            onClick = { mavlinkViewModel.rtl() },
+            onClick = onRtl,
             icon = Icons.Default.Home,
             description = "Return to launch",
-            label = "RTL"
+            label = "RTL",
+            dimmed = !linked
         )
         HudIconButton(
             onClick = onCenterGimbal,
             icon = Icons.Default.FilterCenterFocus,
             description = "Center gimbal",
             label = "GIMBAL"
+        )
+    }
+}
+
+@Composable
+private fun FlightActionDialog(action: PendingAction, onConfirm: () -> Unit, onDismiss: () -> Unit) {
+    when (action) {
+        PendingAction.TAKEOFF -> HudConfirmDialog(
+            icon = Icons.Default.FlightTakeoff,
+            title = "Take off?",
+            message = "The drone will switch to LOITER, climb to 2 m and hover. Make sure the area around it is clear.",
+            confirmLabel = "TAKE OFF",
+            confirmColor = HudAccent,
+            onConfirm = onConfirm,
+            onDismiss = onDismiss
+        )
+        PendingAction.LAND -> HudConfirmDialog(
+            icon = Icons.Default.FlightLand,
+            title = "Land now?",
+            message = "The drone will descend and land where it is right now.",
+            confirmLabel = "LAND",
+            confirmColor = HudWarn,
+            onConfirm = onConfirm,
+            onDismiss = onDismiss
+        )
+        PendingAction.RTL -> HudConfirmDialog(
+            icon = Icons.Default.Home,
+            title = "Return to launch?",
+            message = "The drone will fly back to its home point and land. It may climb first to reach a safe altitude.",
+            confirmLabel = "RETURN HOME",
+            confirmColor = HudWarn,
+            onConfirm = onConfirm,
+            onDismiss = onDismiss
+        )
+        PendingAction.DISCONNECT -> HudConfirmDialog(
+            icon = Icons.Default.BluetoothDisabled,
+            title = "Disconnect while armed?",
+            message = "The drone is armed. After disconnecting you won't see telemetry or be able to send flight commands from this app.",
+            confirmLabel = "DISCONNECT",
+            confirmColor = HudDanger,
+            onConfirm = onConfirm,
+            onDismiss = onDismiss
         )
     }
 }
@@ -394,80 +710,152 @@ private fun BottomTelemetry(droneState: DroneState, modifier: Modifier = Modifie
 private fun CameraSidebar(
     isRecording: Boolean,
     lightEnabled: Boolean,
+    hasVideo: Boolean,
     onToggleLight: () -> Unit,
     onPhoto: () -> Unit,
     onToggleRecording: () -> Unit,
+    onGallery: () -> Unit,
     onPip: () -> Unit,
     onRotate: () -> Unit,
-    onGallery: () -> Unit,
+    onHelp: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    var moreOpen by remember { mutableStateOf(false) }
+
     Column(
         modifier = modifier
             .fillMaxHeight()
             .verticalScroll(rememberScrollState()),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically)
+        verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterVertically)
     ) {
         HudIconButton(
             onClick = onToggleLight,
             icon = if (lightEnabled) Icons.Default.Lightbulb else Icons.Default.LightbulbCircle,
             description = if (lightEnabled) "Turn light off" else "Turn light on",
+            label = "LIGHT",
             active = lightEnabled,
             activeColor = HudLight,
-            size = 44.dp
+            size = 40.dp
         )
         HudIconButton(
             onClick = onPhoto,
             icon = Icons.Default.PhotoCamera,
             description = "Take photo",
-            size = 44.dp
+            label = "PHOTO",
+            dimmed = !hasVideo,
+            size = 40.dp
         )
 
-        RecordButton(isRecording = isRecording, onClick = onToggleRecording)
+        RecordButton(isRecording = isRecording, dimmed = !hasVideo, onClick = onToggleRecording)
 
         HudIconButton(
             onClick = onGallery,
             icon = Icons.Default.Collections,
             description = "Gallery",
-            size = 44.dp
+            label = "GALLERY",
+            size = 40.dp
         )
-        HudIconButton(
-            onClick = onPip,
-            icon = Icons.Default.PictureInPicture,
-            description = "Picture in picture",
-            size = 44.dp
-        )
-        HudIconButton(
-            onClick = onRotate,
-            icon = Icons.Default.ScreenRotation,
-            description = "Rotate screen",
-            size = 44.dp
-        )
+
+        Box {
+            HudIconButton(
+                onClick = { moreOpen = true },
+                icon = Icons.Default.MoreHoriz,
+                description = "More options",
+                label = "MORE",
+                size = 40.dp
+            )
+            DropdownMenu(expanded = moreOpen, onDismissRequest = { moreOpen = false }) {
+                MoreMenuItem(Icons.Default.PictureInPicture, "Picture-in-picture") { moreOpen = false; onPip() }
+                MoreMenuItem(Icons.Default.ScreenRotation, "Rotate screen") { moreOpen = false; onRotate() }
+                MoreMenuItem(Icons.AutoMirrored.Filled.HelpOutline, "Quick guide") { moreOpen = false; onHelp() }
+            }
+        }
     }
 }
 
 @Composable
-private fun RecordButton(isRecording: Boolean, onClick: () -> Unit) {
-    Surface(
-        onClick = onClick,
-        shape = CircleShape,
-        color = HudGlass,
-        border = BorderStroke(3.dp, if (isRecording) HudDanger else HudText),
-        modifier = Modifier
-            .size(60.dp)
-            .semantics { contentDescription = if (isRecording) "Stop recording" else "Start recording" }
+private fun MoreMenuItem(icon: ImageVector, text: String, onClick: () -> Unit) {
+    DropdownMenuItem(
+        text = { Text(text, color = HudText) },
+        leadingIcon = { Icon(icon, contentDescription = null, tint = HudAccent) },
+        onClick = onClick
+    )
+}
+
+@Composable
+private fun RecordButton(isRecording: Boolean, dimmed: Boolean, onClick: () -> Unit) {
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
-        Box(contentAlignment = Alignment.Center) {
-            // Circle when idle, rounded square when recording (camera-app convention)
-            Box(
-                Modifier
-                    .size(if (isRecording) 22.dp else 44.dp)
-                    .background(
-                        HudDanger,
-                        if (isRecording) RoundedCornerShape(5.dp) else CircleShape
-                    )
+        Surface(
+            onClick = onClick,
+            shape = CircleShape,
+            color = HudGlass,
+            border = BorderStroke(3.dp, if (isRecording) HudDanger else HudText),
+            modifier = Modifier
+                .size(60.dp)
+                .semantics { contentDescription = if (isRecording) "Stop recording" else "Start recording" }
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                // Circle when idle, rounded square when recording (camera-app convention)
+                Box(
+                    Modifier
+                        .size(if (isRecording) 22.dp else 44.dp)
+                        .background(
+                            HudDanger.copy(alpha = if (dimmed) 0.4f else 1f),
+                            if (isRecording) RoundedCornerShape(5.dp) else CircleShape
+                        )
+                )
+            }
+        }
+        Text(if (isRecording) "STOP" else "REC", style = HudLabel, color = HudText)
+    }
+}
+
+@Composable
+private fun QuickGuideDialog(onDismiss: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = HudSurface,
+        icon = {
+            Image(
+                painter = painterResource(R.drawable.brand_mark),
+                contentDescription = null,
+                modifier = Modifier.size(40.dp)
             )
+        },
+        title = { Text("Quick guide", color = HudText, fontWeight = FontWeight.Bold) },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                GuideRow(Icons.Default.Usb, "Video", "Plug the video receiver into USB and allow access when asked. The live feed appears automatically.")
+                GuideRow(Icons.Default.Bluetooth, "Connect", "Tap CONNECT in the top bar to link to the drone's telemetry over Bluetooth.")
+                GuideRow(Icons.Default.Flight, "Fly", "Tap FLIGHT to open the flight controls. Press and hold ARM for 1 second to arm. Takeoff, Land and RTL ask before they run.")
+                GuideRow(Icons.Default.Videocam, "Capture", "Use PHOTO and REC on the right. Photos and videos are saved to the gallery.")
+                GuideRow(Icons.Default.TouchApp, "Clean view", "Tap anywhere on the video to hide or show the controls.")
+                GuideRow(Icons.Default.Palette, "Colors", "Green means OK, orange means caution, red means danger.")
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = onDismiss,
+                colors = ButtonDefaults.buttonColors(containerColor = HudAccent, contentColor = HudBackground)
+            ) { Text("Got it", fontWeight = FontWeight.Bold) }
+        }
+    )
+}
+
+@Composable
+private fun GuideRow(icon: ImageVector, title: String, text: String) {
+    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Icon(icon, contentDescription = null, tint = HudAccent, modifier = Modifier.size(22.dp))
+        Column {
+            Text(title, color = HudText, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.bodyMedium)
+            Text(text, color = HudTextMuted, style = MaterialTheme.typography.bodySmall)
         }
     }
 }
@@ -476,6 +864,7 @@ private fun RecordButton(isRecording: Boolean, onClick: () -> Unit) {
 private fun NoSignalPanel(
     usbDevices: List<com.decouvertes.decoviews.ui.usb.UsbDeviceState>,
     onGrant: (android.hardware.usb.UsbDevice) -> Unit,
+    onShowGuide: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     Column(
@@ -503,7 +892,7 @@ private fun NoSignalPanel(
         val pending = usbDevices.filter { !it.hasPermission }
         Text(
             if (pending.isEmpty()) "Connect the video receiver via USB"
-            else "USB device detected — allow access to start the feed",
+            else "USB device detected. Allow access to start the feed.",
             color = HudTextMuted,
             style = MaterialTheme.typography.bodySmall,
             textAlign = TextAlign.Center
@@ -518,6 +907,11 @@ private fun NoSignalPanel(
                 Spacer(Modifier.width(8.dp))
                 Text("GRANT USB ACCESS", fontWeight = FontWeight.Bold)
             }
+        }
+        TextButton(onClick = onShowGuide) {
+            Icon(Icons.AutoMirrored.Filled.HelpOutline, contentDescription = null, tint = HudTextMuted, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(6.dp))
+            Text("How to use this app", color = HudTextMuted)
         }
     }
 }
