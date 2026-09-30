@@ -32,7 +32,28 @@ class BluetoothMavlinkManager @Inject constructor(
     private var connectionJob: Job? = null
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
 
+    @Volatile
     private var mavlinkConnection: MavlinkConnection? = null
+
+    // One sender at a time: concurrent writes could interleave bytes of different frames
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private val sendDispatcher = Dispatchers.IO.limitedParallelism(1)
+
+    /** True while a telemetry link is open. */
+    val isLinkOpen: Boolean get() = mavlinkConnection != null
+
+    /** Sends any MAVLink message to the vehicle. Returns false if the link is down or the write failed. */
+    suspend fun send(payload: Any): Boolean = withContext(sendDispatcher) {
+        val connection = mavlinkConnection ?: return@withContext false
+        try {
+            connection.send2(255, 1, payload)
+            outputStream?.flush()
+            true
+        } catch (e: Exception) {
+            logger.logTelemetry("FAILED to send ${payload.javaClass.simpleName}", e)
+            false
+        }
+    }
 
     @SuppressLint("MissingPermission")
     fun connect() {
@@ -101,14 +122,9 @@ class BluetoothMavlinkManager @Inject constructor(
                     .build()
 
                 logger.logTelemetry("SENDING COMMAND: ${command.name}")
-                
-                withContext(Dispatchers.IO) {
-                    // Send to drone with standard system ID 255 (GCS) and component ID 1
-                    mavlinkConnection?.send2(255, 1, payload)
-                    outputStream?.flush()
-                }
-                
-                logger.logTelemetry("COMMAND SENT: ${command.name}")
+
+                // Send to drone with standard system ID 255 (GCS) and component ID 1
+                if (send(payload)) logger.logTelemetry("COMMAND SENT: ${command.name}")
             } catch (e: Exception) {
                 logger.logTelemetry("FAILED to send MAVLink command: ${command.name}", e)
             }
@@ -134,10 +150,7 @@ class BluetoothMavlinkManager @Inject constructor(
                         .reqMessageRate(hz)
                         .startStop(1)
                         .build()
-                    withContext(Dispatchers.IO) {
-                        mavlinkConnection?.send2(255, 1, payload)
-                        outputStream?.flush()
-                    }
+                    send(payload)
                     delay(100)
                 }
                 logger.logTelemetry("Telemetry Streams Requested")

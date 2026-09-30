@@ -311,7 +311,7 @@ fun DashboardScreen(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .windowInsetsPadding(WindowInsets.safeDrawing)
+                    .padding(rememberSymmetricSafePadding())
                     .padding(8.dp)
             ) {
                 // Live flight data (OSD). Always shown (with placeholders until telemetry
@@ -344,6 +344,7 @@ fun DashboardScreen(
                             onTogglePanel = { showControlPanel = !showControlPanel },
                             onOpenData = { vehicleTab = VehicleTab.DATA },
                             onOpenControl = { vehicleTab = VehicleTab.CONTROL },
+                            onOpenMission = { vehicleTab = VehicleTab.MISSION },
                             onLinkClick = ::onLinkChipClick,
                             modifier = Modifier
                                 .align(Alignment.TopStart)
@@ -417,6 +418,7 @@ fun DashboardScreen(
                             onHelp = { showGuide = true },
                             onVehicleData = { vehicleTab = VehicleTab.DATA },
                             onDroneControl = { vehicleTab = VehicleTab.CONTROL },
+                            onMission = { vehicleTab = VehicleTab.MISSION },
                             modifier = Modifier.align(Alignment.CenterEnd)
                         )
                     }
@@ -512,13 +514,14 @@ private fun TopStatusBar(
     onTogglePanel: () -> Unit,
     onOpenData: () -> Unit,
     onOpenControl: () -> Unit,
+    onOpenMission: () -> Unit,
     onLinkClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     Row(
         modifier = modifier,
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         // Labelled pills so first-time users know where things are
         // Icon-only on narrow (portrait) screens so the status chips keep their room
@@ -532,6 +535,7 @@ private fun TopStatusBar(
         )
         PillButton(icon = Icons.Default.Dashboard, label = "DATA", active = false, compact = compact, onClick = onOpenData)
         PillButton(icon = Icons.Default.Gamepad, label = "CONTROL", active = false, compact = compact, onClick = onOpenControl)
+        PillButton(icon = Icons.Default.Map, label = "MISSION", active = false, compact = compact, onClick = onOpenMission)
 
         Row(
             modifier = Modifier
@@ -581,10 +585,13 @@ private fun PillButton(icon: ImageVector, label: String, active: Boolean, compac
         shape = RoundedCornerShape(50),
         color = if (active) HudAccent else HudGlass,
         border = BorderStroke(1.dp, if (active) HudAccent else HudGlassBorder),
-        modifier = Modifier.semantics { contentDescription = label }
+        modifier = Modifier
+            .height(HudControlHeight)
+            .widthIn(min = HudControlHeight)
+            .semantics { contentDescription = label }
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = if (compact) 10.dp else 14.dp, vertical = 10.dp),
+            modifier = Modifier.padding(horizontal = if (compact) 11.dp else 14.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
@@ -709,6 +716,7 @@ private fun CameraSidebar(
     onHelp: () -> Unit,
     onVehicleData: () -> Unit,
     onDroneControl: () -> Unit,
+    onMission: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     var moreOpen by remember { mutableStateOf(false) }
@@ -761,6 +769,7 @@ private fun CameraSidebar(
                 MoreMenuItem(Icons.Default.ScreenRotation, "Rotate screen") { moreOpen = false; onRotate() }
                 MoreMenuItem(Icons.Default.Dashboard, "Vehicle data") { moreOpen = false; onVehicleData() }
                 MoreMenuItem(Icons.Default.Gamepad, "Drone control") { moreOpen = false; onDroneControl() }
+                MoreMenuItem(Icons.Default.Map, "Mission planner") { moreOpen = false; onMission() }
                 MoreMenuItem(Icons.AutoMirrored.Filled.HelpOutline, "Quick guide") { moreOpen = false; onHelp() }
             }
         }
@@ -827,6 +836,7 @@ private fun QuickGuideDialog(onDismiss: () -> Unit) {
             ) {
                 GuideRow(Icons.Default.Usb, "Video", "Plug the video receiver into USB and allow access when asked. The live feed appears automatically.")
                 GuideRow(Icons.Default.Bluetooth, "Connect", "Tap CONNECT in the top bar to link to the drone's telemetry over Bluetooth.")
+                GuideRow(Icons.Default.Map, "Mission", "Tap MISSION to plan waypoints on the map, write them to the drone and start the mission. Missions can be saved as Mission Planner .waypoints files.")
                 GuideRow(Icons.Default.Gamepad, "Drone control", "Tap CONTROL to change flight modes, test motors, calibrate sensors and more.")
                 GuideRow(Icons.Default.Dashboard, "Vehicle data", "Tap DATA for full telemetry: GPS, battery, sensor health, EKF, vibration, RC input, mission, ADS-B and autopilot messages.")
                 GuideRow(Icons.Default.Flight, "Fly", "Tap FLIGHT to open the flight controls. Press and hold ARM for 1 second to arm. Takeoff, Land and RTL ask before they run.")
@@ -864,7 +874,8 @@ private fun NoSignalPanel(
 ) {
     Column(
         modifier = modifier
-            .padding(horizontal = 72.dp)
+            .padding(start = 16.dp, end = 88.dp)
+            .widthIn(max = 420.dp)
             .hudGlass(RoundedCornerShape(20.dp))
             .padding(horizontal = 24.dp, vertical = 20.dp),
         horizontalAlignment = Alignment.CenterHorizontally,

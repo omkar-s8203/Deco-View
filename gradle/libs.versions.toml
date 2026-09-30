@@ -16,6 +16,8 @@ usbSerial = "3.7.3"
 mavlink = "1.1.11"
 coil = "2.6.0"
 media3 = "1.5.1"
+osmdroid = "6.1.20"
+junit = "4.13.2"
 compose-icons-extended = "1.6.8"
 
 [libraries]
@@ -44,6 +46,10 @@ coil-video = { group = "io.coil-kt", name = "coil-video", version.ref = "coil" }
 media3-transformer = { group = "androidx.media3", name = "media3-transformer", version.ref = "media3" }
 media3-effect = { group = "androidx.media3", name = "media3-effect", version.ref = "media3" }
 media3-common = { group = "androidx.media3", name = "media3-common", version.ref = "media3" }
+
+osmdroid-android = { group = "org.osmdroid", name = "osmdroid-android", version.ref = "osmdroid" }
+
+junit = { group = "junit", name = "junit", version.ref = "junit" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }

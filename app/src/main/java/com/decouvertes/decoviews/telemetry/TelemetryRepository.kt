@@ -42,6 +42,14 @@ class TelemetryRepository @Inject constructor() {
         _commandResults.tryEmit(result)
     }
 
+    private val _missionMessages = MutableSharedFlow<Any>(extraBufferCapacity = 64)
+    /** Mission protocol messages (MISSION_COUNT / REQUEST / ITEM / ACK) for [MissionManager]. */
+    val missionMessages: SharedFlow<Any> = _missionMessages.asSharedFlow()
+
+    fun reportMissionMessage(payload: Any) {
+        _missionMessages.tryEmit(payload)
+    }
+
     fun updateConnectionStatus(isConnected: Boolean) {
         _droneState.update { it.copy(isConnected = isConnected) }
     }

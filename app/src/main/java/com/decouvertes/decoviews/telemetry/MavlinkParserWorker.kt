@@ -28,6 +28,8 @@ class MavlinkParserWorker @Inject constructor(
     private val usbSerialManager: UsbSerialManager,
     private val logger: ProductionLogger
 ) {
+    // Accepts deprecated MISSION_ITEM / MISSION_REQUEST too (some autopilots still send them)
+    @Suppress("DEPRECATION")
     suspend fun startParsing(inputStream: InputStream) {
         withContext(Dispatchers.IO) {
             try {
@@ -230,6 +232,10 @@ class MavlinkParserWorker @Inject constructor(
                         is Statustext -> {
                             val entry = StatusMessage(payload.severity().value(), payload.text().trimEnd('\u0000'), System.currentTimeMillis())
                             telemetryRepository.updateDetails { it.copy(messages = (listOf(entry) + it.messages).take(MAX_MESSAGES)) }
+                        }
+                        is MissionCount, is MissionRequestInt, is MissionRequest,
+                        is MissionItemInt, is MissionItem, is MissionAck -> {
+                            telemetryRepository.reportMissionMessage(payload)
                         }
                         is CommandAck -> {
                             telemetryRepository.reportCommandResult(

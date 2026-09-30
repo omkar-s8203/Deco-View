@@ -36,6 +36,8 @@ import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
@@ -49,6 +51,29 @@ import com.decouvertes.decoviews.ui.theme.*
 import kotlinx.coroutines.launch
 
 private val GlassShape = RoundedCornerShape(12.dp)
+
+/** Height shared by every pill/chip in the HUD top bar so the row lines up. */
+val HudControlHeight = 40.dp
+
+/**
+ * Safe-area padding with the same left and right margin. A display cutout only on one
+ * side would otherwise push content off-center in landscape.
+ */
+@Composable
+fun rememberSymmetricSafePadding(): PaddingValues {
+    val insets = WindowInsets.safeDrawing
+    val density = LocalDensity.current
+    val direction = LocalLayoutDirection.current
+    return with(density) {
+        val horizontal = maxOf(insets.getLeft(this, direction), insets.getRight(this, direction)).toDp()
+        PaddingValues(
+            start = horizontal,
+            end = horizontal,
+            top = insets.getTop(this).toDp(),
+            bottom = insets.getBottom(this).toDp()
+        )
+    }
+}
 
 /** Translucent rounded container used for every overlay drawn on the video. */
 fun Modifier.hudGlass(shape: androidx.compose.ui.graphics.Shape = GlassShape, strong: Boolean = false): Modifier =
@@ -116,7 +141,9 @@ fun StatusChip(
     val shape = RoundedCornerShape(50)
     val content: @Composable () -> Unit = {
         Row(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+            modifier = Modifier
+                .heightIn(min = HudControlHeight)
+                .padding(horizontal = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
@@ -178,7 +205,8 @@ fun RecordingIndicator(elapsedSeconds: Long, modifier: Modifier = Modifier) {
     Row(
         modifier = modifier
             .hudGlass(RoundedCornerShape(50))
-            .padding(horizontal = 10.dp, vertical = 6.dp),
+            .heightIn(min = HudControlHeight)
+            .padding(horizontal = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp)
     ) {

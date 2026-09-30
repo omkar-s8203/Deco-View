@@ -80,6 +80,7 @@ fun OsdOverlay(droneState: DroneState, modifier: Modifier = Modifier) {
             OsdRow(Icons.Default.Height, "ALT", "%.1f".format(droneState.altitude).takeIf { live }, "m")
             OsdRow(Icons.Default.Speed, "SPD", "%.1f".format(droneState.groundSpeed).takeIf { live }, "m/s")
             OsdRow(Icons.Default.Tune, "THR", "${droneState.throttle}".takeIf { live }, "%")
+            if (compact) ClimbRate(droneState, live)
         }
 
         // Top-centre: arrow pointing home relative to where the nose points
@@ -114,46 +115,14 @@ fun OsdOverlay(droneState: DroneState, modifier: Modifier = Modifier) {
                     style = OsdValue.copy(fontSize = 13.sp, color = if (!live) NoData else if (droneState.rssi > 30) HudText else HudDanger)
                 )
             }
+            if (compact) MavStatus(droneState, live)
         }
 
-        // Mid-left: MAVLink link status
-        Row(
-            modifier = Modifier.align(Alignment.CenterStart),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text("MAV ", style = OsdTag)
-            Box(
-                Modifier
-                    .size(10.dp)
-                    .background(
-                        when {
-                            !live -> HudDanger
-                            droneState.hasHeartbeat -> HudOk
-                            else -> HudWarn
-                        },
-                        CircleShape
-                    )
-            )
-        }
-
-        // Mid-right: vertical speed
-        Row(
-            modifier = Modifier.align(Alignment.CenterEnd),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            val climb = droneState.climbRate
-            Text(if (live) "%+.1f".format(climb) else NO_VALUE, style = if (live) OsdValue else OsdValue.copy(color = NoData))
-            if (live) Text("m/s", style = OsdUnit)
-            Icon(
-                when {
-                    live && climb > 0.2f -> Icons.Default.ArrowUpward
-                    live && climb < -0.2f -> Icons.Default.ArrowDownward
-                    else -> Icons.Default.UnfoldMore
-                },
-                contentDescription = "Vertical speed",
-                tint = if (live) HudText else NoData,
-                modifier = Modifier.size(18.dp)
-            )
+        // Mid-height: link status (left) and vertical speed (right). On narrow screens these
+        // join the top blocks instead, so they don't collide with centered cards.
+        if (!compact) {
+            MavStatus(droneState, live, Modifier.align(Alignment.CenterStart))
+            ClimbRate(droneState, live, Modifier.align(Alignment.CenterEnd))
         }
 
         // Bottom: GPS on the left, mode/heading/compass on the right.
@@ -178,6 +147,45 @@ fun OsdOverlay(droneState: DroneState, modifier: Modifier = Modifier) {
                 CompassTape(heading = droneState.heading, live = live, modifier = Modifier.width(240.dp).height(30.dp))
             }
         }
+    }
+}
+
+@Composable
+private fun MavStatus(droneState: DroneState, live: Boolean, modifier: Modifier = Modifier) {
+    Row(modifier = modifier, verticalAlignment = Alignment.CenterVertically) {
+        Text("MAV ", style = OsdTag)
+        Box(
+            Modifier
+                .size(10.dp)
+                .background(
+                    when {
+                        !live -> HudDanger
+                        droneState.hasHeartbeat -> HudOk
+                        else -> HudWarn
+                    },
+                    CircleShape
+                )
+        )
+    }
+}
+
+@Composable
+private fun ClimbRate(droneState: DroneState, live: Boolean, modifier: Modifier = Modifier) {
+    Row(modifier = modifier, verticalAlignment = Alignment.CenterVertically) {
+        val climb = droneState.climbRate
+        Text("VS  ", style = OsdTag)
+        Text(if (live) "%+.1f".format(climb) else NO_VALUE, style = if (live) OsdValue else OsdValue.copy(color = NoData))
+        if (live) Text("m/s", style = OsdUnit)
+        Icon(
+            when {
+                live && climb > 0.2f -> Icons.Default.ArrowUpward
+                live && climb < -0.2f -> Icons.Default.ArrowDownward
+                else -> Icons.Default.UnfoldMore
+            },
+            contentDescription = "Vertical speed",
+            tint = if (live) HudText else NoData,
+            modifier = Modifier.size(18.dp)
+        )
     }
 }
 

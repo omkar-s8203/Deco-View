@@ -91,4 +91,8 @@ object VehicleModeMapper {
     }
 
     fun isCopter(droneType: Int?): Boolean = droneType == null || droneType in copterTypes
+
+    /** Custom mode number of AUTO (mission) mode for this vehicle type. */
+    fun autoMode(droneType: Int?): Int =
+        if (droneType != null && (droneType in planeTypes || droneType in roverTypes)) 10 else 3 // 3 = ArduCopter AUTO
 }

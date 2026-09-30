@@ -72,7 +72,7 @@ fun MediaGalleryDialog(onDismiss: () -> Unit) {
         ) {
             Column(
                 modifier = Modifier
-                    .windowInsetsPadding(WindowInsets.safeDrawing)
+                    .padding(rememberSymmetricSafePadding())
                     .padding(horizontal = 16.dp, vertical = 12.dp)
             ) {
                 Row(
