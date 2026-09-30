@@ -1,14 +1,11 @@
 package com.decouvertes.decoviews.recording
 
-import android.content.ContentValues
 import android.content.Context
 import android.media.MediaCodec
 import android.media.MediaFormat
 import android.media.MediaMuxer
-import android.net.Uri
-import android.os.Environment
-import android.provider.MediaStore
 import timber.log.Timber
+import java.io.File
 import java.nio.ByteBuffer
 
 class MediaRecorder(private val context: Context) {
@@ -20,38 +17,25 @@ class MediaRecorder(private val context: Context) {
 
     private var startTimeUs = -1L
     private var lastPtsUs = 0L
-    private var currentVideoUri: Uri? = null
+    private var currentFile: File? = null
+    private var samplesWritten = 0
 
+    /**
+     * Starts muxing the camera's H.264 stream into a temporary MP4 in the cache directory.
+     * The file is published to the gallery (with watermark) by [VideoWatermarker] after [stopRecording].
+     */
     fun startRecording(width: Int, height: Int) {
         if (isRecording) return
         try {
-            val filename = "DecoView_VID_${System.currentTimeMillis()}.mp4"
-            
-            val contentValues = ContentValues().apply {
-                put(MediaStore.Video.Media.DISPLAY_NAME, filename)
-                put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
-                // FIX: Android MediaStore does NOT allow 'Download' for Video. Must use 'Movies' or 'DCIM'.
-                put(MediaStore.Video.Media.RELATIVE_PATH, Environment.DIRECTORY_MOVIES + "/DecoView")
-            }
-
-            val resolver = context.contentResolver
-            currentVideoUri = resolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, contentValues)
-
-            currentVideoUri?.let { uri ->
-                val pfd = resolver.openFileDescriptor(uri, "rw")
-                if (pfd != null) {
-                    muxer = MediaMuxer(pfd.fileDescriptor, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
-                    isRecording = true
-                    videoTrackIndex = -1
-                    startTimeUs = -1L
-                    lastPtsUs = 0L
-                    Timber.i("Recording started: Movies/DecoView/$filename")
-                } else {
-                    Timber.e("Failed to open file descriptor for video.")
-                }
-            } ?: run {
-                Timber.e("Failed to insert MediaStore entry for video.")
-            }
+            val file = File(context.cacheDir, "DecoView_VID_${System.currentTimeMillis()}.mp4")
+            muxer = MediaMuxer(file.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+            currentFile = file
+            isRecording = true
+            videoTrackIndex = -1
+            startTimeUs = -1L
+            lastPtsUs = 0L
+            samplesWritten = 0
+            Timber.i("Recording started: ${file.name}")
         } catch (e: Exception) {
             Timber.e(e, "Failed to start MediaMuxer")
         }
@@ -90,24 +74,33 @@ class MediaRecorder(private val context: Context) {
             relativeInfo.set(bufferInfo.offset, bufferInfo.size, ptsUs, bufferInfo.flags)
             
             muxer!!.writeSampleData(videoTrackIndex, byteBuffer, relativeInfo)
+            samplesWritten++
         } catch (e: Exception) {
             Timber.e("Error writing frame to MP4")
         }
     }
 
-    fun stopRecording() {
-        if (!isRecording) return
+    /** Finalizes the recording. Returns the raw MP4, or null if nothing usable was recorded. */
+    fun stopRecording(): File? {
+        if (!isRecording) return null
+        val file = currentFile
+        var ok = false
         try {
             isRecording = false
-            muxer?.stop()
-            muxer?.release()
-            Timber.i("Recording stopped successfully and finalized in Movies/DecoView/")
+            if (samplesWritten > 0) {
+                muxer?.stop()
+                ok = true
+            }
+            Timber.i("Recording stopped: ${file?.name}, $samplesWritten samples")
         } catch (e: Exception) {
             Timber.e(e, "Error stopping MediaMuxer. File may be incomplete.")
         } finally {
+            try { muxer?.release() } catch (_: Exception) { }
             muxer = null
             videoTrackIndex = -1
-            currentVideoUri = null
+            currentFile = null
         }
+        if (!ok) file?.delete()
+        return if (ok) file else null
     }
 }

@@ -15,12 +15,13 @@ object MediaStorageUtils {
         try {
             // Safe copy to avoid hardware bitmap or recycled bitmap issues
             val config = if (bitmap.config == Bitmap.Config.HARDWARE) Bitmap.Config.ARGB_8888 else (bitmap.config ?: Bitmap.Config.ARGB_8888)
-            val softwareBitmap = bitmap.copy(config, false)
-            
+            val softwareBitmap = bitmap.copy(config, true)
+
             if (softwareBitmap == null) {
                 Timber.e("Failed to copy bitmap for saving.")
                 return false
             }
+            Watermark.applyTo(context, softwareBitmap)
 
             val contentValues = ContentValues().apply {
                 put(MediaStore.MediaColumns.DISPLAY_NAME, filename)

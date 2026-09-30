@@ -65,6 +65,7 @@ class BluetoothMavlinkManager @Inject constructor(
                 
                 // Request telemetry streams (Common for ArduPilot/PX4)
                 requestTelemetryStreams()
+                requestHomePosition()
 
                 bluetoothSocket?.inputStream?.let {
                     mavlinkParserWorker.startParsing(it)
@@ -109,25 +110,49 @@ class BluetoothMavlinkManager @Inject constructor(
     }
 
     private fun requestTelemetryStreams() {
-        // Request all data streams at 2Hz to ensure UI updates
+        // Everything at 2Hz as a baseline, then faster rates for the streams the OSD animates
+        val rates = listOf(
+            MavDataStream.MAV_DATA_STREAM_ALL to 2,
+            MavDataStream.MAV_DATA_STREAM_EXTRA1 to 10,  // ATTITUDE (horizon)
+            MavDataStream.MAV_DATA_STREAM_EXTRA2 to 5,   // VFR_HUD (speed, heading, climb, throttle)
+            MavDataStream.MAV_DATA_STREAM_POSITION to 5  // GLOBAL_POSITION_INT (lat/lon, altitude)
+        )
         scope.launch {
             try {
-                val payload = RequestDataStream.builder()
-                    .targetSystem(1)
-                    .targetComponent(1)
-                    .reqStreamId(EnumValue.of(MavDataStream.MAV_DATA_STREAM_ALL).value())
-                    .reqMessageRate(2)
-                    .startStop(1)
-                    .build()
-                
                 delay(1000) // Small delay to let the link stabilize
-                withContext(Dispatchers.IO) {
-                    mavlinkConnection?.send2(255, 1, payload)
-                    outputStream?.flush()
+                for ((stream, hz) in rates) {
+                    val payload = RequestDataStream.builder()
+                        .targetSystem(1)
+                        .targetComponent(1)
+                        .reqStreamId(EnumValue.of(stream).value())
+                        .reqMessageRate(hz)
+                        .startStop(1)
+                        .build()
+                    withContext(Dispatchers.IO) {
+                        mavlinkConnection?.send2(255, 1, payload)
+                        outputStream?.flush()
+                    }
+                    delay(100)
                 }
-                logger.logTelemetry("Telemetry Streams Requested (2Hz)")
+                logger.logTelemetry("Telemetry Streams Requested")
             } catch (e: Exception) {
                 logger.logTelemetry("Failed to request streams", e)
+            }
+        }
+    }
+
+    /**
+     * The home point is only sent on request or when it changes (e.g. on arming),
+     * so keep asking: quickly until we have it, then occasionally to pick up changes.
+     */
+    private fun requestHomePosition() {
+        scope.launch {
+            delay(1500)
+            // Firmware version for the Vehicle Data screen (answered with AUTOPILOT_VERSION)
+            sendCommand(MavCmd.MAV_CMD_REQUEST_AUTOPILOT_CAPABILITIES, param1 = 1f)
+            while (isActive && mavlinkConnection != null) {
+                sendCommand(MavCmd.MAV_CMD_GET_HOME_POSITION)
+                delay(if (telemetryRepository.droneState.value.hasHome) 30_000 else 3_000)
             }
         }
     }

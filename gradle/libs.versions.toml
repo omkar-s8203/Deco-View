@@ -15,6 +15,7 @@ ksp = "2.0.21-1.0.26"
 usbSerial = "3.7.3"
 mavlink = "1.1.11"
 coil = "2.6.0"
+media3 = "1.5.1"
 compose-icons-extended = "1.6.8"
 
 [libraries]
@@ -39,6 +40,10 @@ usb-serial = { group = "com.github.mik3y", name = "usb-serial-for-android", vers
 dronefleet-mavlink = { group = "io.dronefleet.mavlink", name = "mavlink", version.ref = "mavlink" }
 coil-compose = { group = "io.coil-kt", name = "coil-compose", version.ref = "coil" }
 coil-video = { group = "io.coil-kt", name = "coil-video", version.ref = "coil" }
+
+media3-transformer = { group = "androidx.media3", name = "media3-transformer", version.ref = "media3" }
+media3-effect = { group = "androidx.media3", name = "media3-effect", version.ref = "media3" }
+media3-common = { group = "androidx.media3", name = "media3-common", version.ref = "media3" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }

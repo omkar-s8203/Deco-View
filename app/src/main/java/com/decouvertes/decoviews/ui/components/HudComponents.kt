@@ -28,6 +28,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
@@ -269,8 +270,9 @@ fun HoldToConfirmButton(
 }
 
 /**
- * Artificial horizon: a fixed aircraft reticle with a horizon line and pitch
- * ladder that move with the vehicle's attitude. Angles are in radians.
+ * Artificial horizon in FPV OSD style: a fixed aircraft reticle, pitch-scale rails
+ * on both sides, and a horizon line that moves with pitch and rotates with roll.
+ * Angles are in radians.
  */
 @Composable
 fun AttitudeIndicator(
@@ -290,22 +292,36 @@ fun AttitudeIndicator(
         val stroke = 1.5.dp.toPx()
 
         if (showHorizon) {
+            val shadow = Color.Black.copy(alpha = 0.55f)
+            val railX = size.width * 0.42f
             clipRect {
                 rotate(degrees = -rollDeg, pivot = center) {
-                    translate(top = pitchDeg * pxPerDeg) {
-                        // Horizon with a gap in the middle so the reticle stays readable
-                        val half = size.width * 0.45f
-                        val gap = size.width * 0.12f
-                        drawLine(lineColor, Offset(center.x - half, center.y), Offset(center.x - gap, center.y), stroke * 1.5f)
-                        drawLine(lineColor, Offset(center.x + gap, center.y), Offset(center.x + half, center.y), stroke * 1.5f)
-
-                        // Pitch ladder every 10°
-                        for (deg in listOf(-20, -10, 10, 20)) {
-                            val y = center.y - deg * pxPerDeg
-                            val w = size.width * 0.12f
-                            val alpha = if (deg > 0) 0.7f else 0.45f
-                            drawLine(lineColor.copy(alpha = alpha), Offset(center.x - w, y), Offset(center.x + w, y), stroke)
+                    // Pitch scale rails on both sides (OSD style): tick every 5°, long tick every 10°
+                    for (deg in -30..30 step 5) {
+                        if (deg == 0) continue
+                        val y = center.y - deg * pxPerDeg
+                        val w = (if (deg % 10 == 0) 7.dp else 4.dp).toPx()
+                        for (x in listOf(center.x - railX, center.x + railX)) {
+                            drawLine(shadow, Offset(x - w - 1, y), Offset(x + w + 1, y), stroke * 3)
+                            drawLine(lineColor, Offset(x - w, y), Offset(x + w, y), stroke)
                         }
+                    }
+
+                    // Horizon line between the rails, moving with pitch, with arrow tips at both ends
+                    translate(top = pitchDeg * pxPerDeg) {
+                        val left = Offset(center.x - railX, center.y)
+                        val right = Offset(center.x + railX, center.y)
+                        drawLine(shadow, left, right, stroke * 3.5f)
+                        drawLine(HudText, left, right, stroke * 1.3f)
+                        val tip = 7.dp.toPx()
+                        val leftTip = Path().apply {
+                            moveTo(left.x, left.y - tip / 1.4f); lineTo(left.x + tip, left.y); lineTo(left.x, left.y + tip / 1.4f); close()
+                        }
+                        val rightTip = Path().apply {
+                            moveTo(right.x, right.y - tip / 1.4f); lineTo(right.x - tip, right.y); lineTo(right.x, right.y + tip / 1.4f); close()
+                        }
+                        drawPath(leftTip, HudText)
+                        drawPath(rightTip, HudText)
                     }
                 }
             }

@@ -3,8 +3,10 @@ package com.decouvertes.decoviews.ui.screens
 import android.content.Context
 import android.content.pm.ActivityInfo
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -48,6 +50,7 @@ import androidx.core.util.Consumer
 import androidx.hilt.navigation.compose.hiltViewModel
 import com.decouvertes.decoviews.R
 import com.decouvertes.decoviews.model.DroneState
+import com.decouvertes.decoviews.recording.VideoWatermarker
 import com.decouvertes.decoviews.ui.components.*
 import com.decouvertes.decoviews.ui.telemetry.MavlinkViewModel
 import com.decouvertes.decoviews.ui.theme.*
@@ -88,10 +91,13 @@ fun DashboardScreen(
     val lightEnabled by videoViewModel.lightEnabled.collectAsState()
     val isStreaming by videoViewModel.isStreaming.collectAsState()
     val droneState by mavlinkViewModel.droneState.collectAsState()
+    val vehicleDetails by mavlinkViewModel.details.collectAsState()
 
     var showControlPanel by rememberSaveable { mutableStateOf(false) }
     var controlsVisible by rememberSaveable { mutableStateOf(true) }
     var showGallery by remember { mutableStateOf(false) }
+    var showVehicleData by rememberSaveable { mutableStateOf(false) }
+    BackHandler(enabled = showVehicleData) { showVehicleData = false }
     var pendingAction by remember { mutableStateOf<PendingAction?>(null) }
 
     val prefs = remember { context.getSharedPreferences(PREFS, Context.MODE_PRIVATE) }
@@ -133,6 +139,17 @@ fun DashboardScreen(
         }
         if (!droneState.isConnected) userDisconnected = false
         wasConnected = droneState.isConnected
+    }
+
+    val isProcessingVideo by videoViewModel.isProcessingVideo.collectAsState()
+    LaunchedEffect(Unit) {
+        videoViewModel.videoSaveResults.collect { result ->
+            when (result) {
+                VideoWatermarker.Result.WATERMARKED -> show("Video saved to gallery", HudMessageKind.SUCCESS)
+                VideoWatermarker.Result.SAVED_WITHOUT_WATERMARK -> show("Video saved (watermark couldn't be added)", HudMessageKind.WARNING)
+                VideoWatermarker.Result.FAILED -> show("Couldn't save the video", HudMessageKind.ERROR)
+            }
+        }
     }
 
     // Elapsed recording time, reset each time a recording starts
@@ -286,7 +303,7 @@ fun DashboardScreen(
                     showHorizon = droneState.hasHeartbeat,
                     modifier = Modifier
                         .align(Alignment.Center)
-                        .size(width = 260.dp, height = 180.dp)
+                        .size(width = 300.dp, height = 200.dp)
                 )
             }
 
@@ -296,6 +313,19 @@ fun DashboardScreen(
                     .windowInsetsPadding(WindowInsets.safeDrawing)
                     .padding(8.dp)
             ) {
+                // Live flight data (OSD). Always shown (with placeholders until telemetry
+                // connects), stays visible in clean view, and makes room for the status bar,
+                // camera sidebar and flight panel when those are shown.
+                val osdStart by animateDpAsState(if (controlsVisible && showControlPanel) 100.dp else 0.dp, label = "osdStart")
+                val osdTop by animateDpAsState(if (controlsVisible) 56.dp else 0.dp, label = "osdTop")
+                val osdEnd by animateDpAsState(if (controlsVisible) 64.dp else 0.dp, label = "osdEnd")
+                OsdOverlay(
+                    droneState = droneState,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(start = osdStart, top = osdTop, end = osdEnd)
+                )
+
                 AnimatedVisibility(
                     visible = controlsVisible,
                     enter = fadeIn(),
@@ -308,8 +338,10 @@ fun DashboardScreen(
                             isConnecting = isConnecting,
                             isRecording = isRecording,
                             recordingSeconds = recordingSeconds,
+                            isProcessingVideo = isProcessingVideo,
                             panelOpen = showControlPanel,
                             onTogglePanel = { showControlPanel = !showControlPanel },
+                            onOpenData = { showVehicleData = true },
                             onLinkClick = ::onLinkChipClick,
                             modifier = Modifier
                                 .align(Alignment.TopStart)
@@ -349,11 +381,6 @@ fun DashboardScreen(
                             )
                         }
 
-                        BottomTelemetry(
-                            droneState = droneState,
-                            modifier = Modifier.align(Alignment.BottomStart)
-                        )
-
                         CameraSidebar(
                             isRecording = isRecording,
                             lightEnabled = lightEnabled,
@@ -364,7 +391,7 @@ fun DashboardScreen(
                                 if (requireVideo()) {
                                     val wasRecording = isRecording
                                     videoViewModel.toggleRecording()
-                                    if (wasRecording) show("Video saved to gallery", HudMessageKind.SUCCESS)
+                                    if (wasRecording) show("Adding watermark and saving video…")
                                     else show("Recording started")
                                 }
                             },
@@ -386,6 +413,7 @@ fun DashboardScreen(
                                 )
                             },
                             onHelp = { showGuide = true },
+                            onVehicleData = { showVehicleData = true },
                             modifier = Modifier.align(Alignment.CenterEnd)
                         )
                     }
@@ -395,14 +423,14 @@ fun DashboardScreen(
                 if (!controlsVisible && isRecording) {
                     RecordingIndicator(
                         elapsedSeconds = recordingSeconds,
-                        modifier = Modifier.align(Alignment.TopStart)
+                        modifier = Modifier.align(Alignment.BottomCenter)
                     )
                 }
 
                 Column(
                     modifier = Modifier
                         .align(Alignment.TopCenter)
-                        .padding(top = 56.dp),
+                        .padding(top = 116.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
@@ -444,6 +472,20 @@ fun DashboardScreen(
             })
         }
 
+        AnimatedVisibility(
+            visible = showVehicleData,
+            enter = slideInVertically { it } + fadeIn(),
+            exit = slideOutVertically { it } + fadeOut()
+        ) {
+            VehicleDataScreen(
+                droneState = droneState,
+                details = vehicleDetails,
+                isConnecting = isConnecting,
+                onConnect = ::onLinkChipClick,
+                onBack = { showVehicleData = false }
+            )
+        }
+
         if (showGallery) {
             MediaGalleryDialog(onDismiss = { showGallery = false })
         }
@@ -456,8 +498,10 @@ private fun TopStatusBar(
     isConnecting: Boolean,
     isRecording: Boolean,
     recordingSeconds: Long,
+    isProcessingVideo: Boolean,
     panelOpen: Boolean,
     onTogglePanel: () -> Unit,
+    onOpenData: () -> Unit,
     onLinkClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -466,28 +510,14 @@ private fun TopStatusBar(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        // Labelled pill so first-time users know where the flight controls are
-        Surface(
-            onClick = onTogglePanel,
-            shape = RoundedCornerShape(50),
-            color = if (panelOpen) HudAccent else HudGlass,
-            border = BorderStroke(1.dp, if (panelOpen) HudAccent else HudGlassBorder)
-        ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                val tint = if (panelOpen) HudBackground else HudText
-                Icon(
-                    if (panelOpen) Icons.Default.Close else Icons.Default.Flight,
-                    contentDescription = null,
-                    tint = tint,
-                    modifier = Modifier.size(18.dp)
-                )
-                Text(if (panelOpen) "CLOSE" else "FLIGHT", style = HudValueSmall, color = tint)
-            }
-        }
+        // Labelled pills so first-time users know where things are
+        PillButton(
+            icon = if (panelOpen) Icons.Default.Close else Icons.Default.Flight,
+            label = if (panelOpen) "CLOSE" else "FLIGHT",
+            active = panelOpen,
+            onClick = onTogglePanel
+        )
+        PillButton(icon = Icons.Default.Dashboard, label = "DATA", active = false, onClick = onOpenData)
 
         Row(
             modifier = Modifier
@@ -515,65 +545,39 @@ private fun TopStatusBar(
                     color = if (droneState.isArmed) HudDanger else HudText
                 )
 
-                if (droneState.hasHeartbeat) {
-                    StatusChip(
-                        icon = Icons.Default.Navigation,
-                        text = droneState.flightMode,
-                        color = HudWarn
-                    )
-                } else {
+                if (!droneState.hasHeartbeat) {
                     StatusChip(icon = Icons.Default.HourglassEmpty, text = "WAITING FOR DRONE", color = HudTextMuted)
                 }
-
-                val battery = droneState.batteryRemainingPercent
-                val batteryColor = when {
-                    battery < 0 -> HudTextMuted
-                    battery <= 20 -> HudDanger
-                    battery <= 40 -> HudWarn
-                    else -> HudOk
-                }
-                StatusChip(
-                    icon = when {
-                        battery < 0 -> Icons.AutoMirrored.Filled.BatteryUnknown
-                        battery <= 20 -> Icons.Default.BatteryAlert
-                        battery <= 60 -> Icons.Default.Battery4Bar
-                        else -> Icons.Default.BatteryFull
-                    },
-                    text = buildString {
-                        append("%.1fV".format(droneState.batteryVoltage))
-                        if (battery >= 0) append(" $battery%")
-                    },
-                    color = batteryColor
-                )
-
-                StatusChip(
-                    icon = Icons.Default.SatelliteAlt,
-                    text = "${droneState.satelliteCount} ${gpsFixLabel(droneState.gpsFixType)}",
-                    color = when {
-                        droneState.gpsFixType >= 3 && droneState.satelliteCount >= 6 -> HudOk
-                        droneState.gpsFixType >= 2 -> HudWarn
-                        else -> HudDanger
-                    }
-                )
-
-                StatusChip(
-                    icon = Icons.Default.SignalCellularAlt,
-                    text = "${droneState.rssi}",
-                    color = if (droneState.rssi > 30) HudOk else HudDanger
-                )
             }
         }
 
+        if (isProcessingVideo && !isRecording) {
+            StatusChip(icon = Icons.Default.Videocam, text = "SAVING VIDEO", color = HudAccent, loading = true)
+        }
         if (isRecording) {
             RecordingIndicator(elapsedSeconds = recordingSeconds)
         }
     }
 }
 
-private fun gpsFixLabel(fixType: Int) = when {
-    fixType >= 3 -> "3D"
-    fixType == 2 -> "2D"
-    else -> "NO FIX"
+@Composable
+private fun PillButton(icon: ImageVector, label: String, active: Boolean, onClick: () -> Unit) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(50),
+        color = if (active) HudAccent else HudGlass,
+        border = BorderStroke(1.dp, if (active) HudAccent else HudGlassBorder)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            val tint = if (active) HudBackground else HudText
+            Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(18.dp))
+            Text(label, style = HudValueSmall, color = tint)
+        }
+    }
 }
 
 @Composable
@@ -677,36 +681,6 @@ private fun FlightActionDialog(action: PendingAction, onConfirm: () -> Unit, onD
 }
 
 @Composable
-private fun BottomTelemetry(droneState: DroneState, modifier: Modifier = Modifier) {
-    if (!droneState.isConnected) return
-    Row(
-        modifier = modifier,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.Bottom
-    ) {
-        TelemetryTile(label = "ALT", value = "%.1f".format(droneState.altitude), unit = "m")
-        TelemetryTile(label = "SPD", value = "%.1f".format(droneState.groundSpeed), unit = "m/s")
-        Column(
-            modifier = Modifier
-                .hudGlass()
-                .padding(horizontal = 10.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(2.dp)
-        ) {
-            Text(
-                "P %+4.0f°".format(Math.toDegrees(droneState.pitch.toDouble())),
-                style = HudValueSmall,
-                color = HudTextMuted
-            )
-            Text(
-                "R %+4.0f°".format(Math.toDegrees(droneState.roll.toDouble())),
-                style = HudValueSmall,
-                color = HudTextMuted
-            )
-        }
-    }
-}
-
-@Composable
 private fun CameraSidebar(
     isRecording: Boolean,
     lightEnabled: Boolean,
@@ -718,6 +692,7 @@ private fun CameraSidebar(
     onPip: () -> Unit,
     onRotate: () -> Unit,
     onHelp: () -> Unit,
+    onVehicleData: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     var moreOpen by remember { mutableStateOf(false) }
@@ -768,6 +743,7 @@ private fun CameraSidebar(
             DropdownMenu(expanded = moreOpen, onDismissRequest = { moreOpen = false }) {
                 MoreMenuItem(Icons.Default.PictureInPicture, "Picture-in-picture") { moreOpen = false; onPip() }
                 MoreMenuItem(Icons.Default.ScreenRotation, "Rotate screen") { moreOpen = false; onRotate() }
+                MoreMenuItem(Icons.Default.Dashboard, "Vehicle data") { moreOpen = false; onVehicleData() }
                 MoreMenuItem(Icons.AutoMirrored.Filled.HelpOutline, "Quick guide") { moreOpen = false; onHelp() }
             }
         }
@@ -834,9 +810,10 @@ private fun QuickGuideDialog(onDismiss: () -> Unit) {
             ) {
                 GuideRow(Icons.Default.Usb, "Video", "Plug the video receiver into USB and allow access when asked. The live feed appears automatically.")
                 GuideRow(Icons.Default.Bluetooth, "Connect", "Tap CONNECT in the top bar to link to the drone's telemetry over Bluetooth.")
+                GuideRow(Icons.Default.Dashboard, "Vehicle data", "Tap DATA for full telemetry: GPS, battery, sensor health, EKF, vibration, RC input, mission, ADS-B and autopilot messages.")
                 GuideRow(Icons.Default.Flight, "Fly", "Tap FLIGHT to open the flight controls. Press and hold ARM for 1 second to arm. Takeoff, Land and RTL ask before they run.")
                 GuideRow(Icons.Default.Videocam, "Capture", "Use PHOTO and REC on the right. Photos and videos are saved to the gallery.")
-                GuideRow(Icons.Default.TouchApp, "Clean view", "Tap anywhere on the video to hide or show the controls.")
+                GuideRow(Icons.Default.TouchApp, "Clean view", "Tap anywhere on the video to hide or show the buttons. Flight data stays on screen.")
                 GuideRow(Icons.Default.Palette, "Colors", "Green means OK, orange means caution, red means danger.")
             }
         },
@@ -875,14 +852,6 @@ private fun NoSignalPanel(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        Image(
-            painter = painterResource(R.drawable.brand_wordmark),
-            contentDescription = "Decouvertes",
-            modifier = Modifier
-                .widthIn(max = 280.dp)
-                .fillMaxWidth()
-        )
-        HorizontalDivider(color = HudGlassBorder, modifier = Modifier.padding(vertical = 8.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
             Icon(Icons.Default.VideocamOff, contentDescription = null, tint = HudWarn, modifier = Modifier.size(20.dp))
             Spacer(Modifier.width(8.dp))

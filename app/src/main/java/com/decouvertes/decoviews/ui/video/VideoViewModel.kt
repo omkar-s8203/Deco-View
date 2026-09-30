@@ -6,6 +6,7 @@ import android.view.Surface
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.decouvertes.decoviews.recording.MediaRecorder
+import com.decouvertes.decoviews.recording.VideoWatermarker
 import com.decouvertes.decoviews.repository.VideoRepository
 import com.decouvertes.decoviews.serial.UsbSerialManager
 import com.decouvertes.decoviews.util.MediaStorageUtils
@@ -14,6 +15,8 @@ import com.decouvertes.decoviews.video.H264Decoder
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -48,6 +51,14 @@ class VideoViewModel @Inject constructor(
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(), false)
 
     val frameCount: StateFlow<Int> = h264Decoder.frameCount
+
+    /** True while a finished recording is being watermarked and saved. */
+    val isProcessingVideo: StateFlow<Boolean> = VideoWatermarker.activeJobs
+        .map { it > 0 }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(), false)
+
+    /** Emits once per finished recording when it has been saved (or failed). */
+    val videoSaveResults: SharedFlow<VideoWatermarker.Result> = VideoWatermarker.results
 
     init {
         monitorDevices()
@@ -88,7 +99,7 @@ class VideoViewModel @Inject constructor(
         }
         
         if (_isRecording.value) {
-            recorder.stopRecording()
+            recorder.stopRecording()?.let { VideoWatermarker.process(context, it) }
             _isRecording.value = false
             Timber.i("DECOVIEW: Recording stopped.")
         } else {
@@ -156,7 +167,7 @@ class VideoViewModel @Inject constructor(
     override fun onCleared() {
         super.onCleared()
         if (recorder.isRecording) {
-            recorder.stopRecording()
+            recorder.stopRecording()?.let { VideoWatermarker.process(context, it) }
         }
         usbSerialManager.disconnect()
         h264Decoder.release()

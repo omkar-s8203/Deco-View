@@ -3,6 +3,7 @@ package com.decouvertes.decoviews.ui.telemetry
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.decouvertes.decoviews.model.DroneState
+import com.decouvertes.decoviews.model.VehicleDetails
 import com.decouvertes.decoviews.telemetry.BluetoothMavlinkManager
 import com.decouvertes.decoviews.telemetry.TelemetryRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -23,6 +24,9 @@ class MavlinkViewModel @Inject constructor(
 
     val droneState: StateFlow<DroneState> = telemetryRepository.droneState
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), DroneState())
+
+    val details: StateFlow<VehicleDetails> = telemetryRepository.details
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), VehicleDetails())
 
     fun connect() {
         bluetoothMavlinkManager.connect()
