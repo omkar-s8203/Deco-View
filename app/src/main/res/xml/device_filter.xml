@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Silicon Labs CP2102N (T12 Video/Serial Multiplex) -->
+    <usb-device vendor-id="4292" />
+</resources>

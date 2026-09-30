@@ -1,0 +1,18 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <group
+        android:translateX="4"
+        android:translateY="4">
+        <!-- The Black Stylized 'D' -->
+        <path
+            android:fillColor="#000000"
+            android:pathData="M38,15 L95,15 L75,90 L25,90 L38,75 L62,75 L75,32 L50,32 L40,55 L28,55 Z" />
+        <!-- The Gold Stylized 'V' -->
+        <path
+            android:fillColor="#D4AF37"
+            android:pathData="M18,65 L35,90 L60,40 L48,35 L35,70 L25,60 Z" />
+    </group>
+</vector>

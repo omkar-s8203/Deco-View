@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Serial Telemetry (CP210x, FTDI, CH340) -->
+    <usb-device vendor-id="4292" />
+    <usb-device vendor-id="1027" />
+    <usb-device vendor-id="6790" />
+
+    <!-- UVC Camera Class -->
+    <usb-device class="14" />
+
+    <!-- T12 Specific -->
+    <usb-device vendor-id="7306" />
+    <usb-device vendor-id="6401" />
+</resources>
