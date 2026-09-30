@@ -20,7 +20,9 @@ class UsbSerialManager @Inject constructor(
     private val h264Decoder: H264Decoder,
     private val logger: ProductionLogger
 ) {
+    @Volatile
     private var serialPort: UsbSerialPort? = null
+    private val writeLock = Any()
     private var readJob: Job? = null
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     
@@ -107,7 +109,7 @@ class UsbSerialManager @Inject constructor(
                         if (needsRetry) 0x00 else 0x55.toByte(), 
                         0x00, 0xA5.toByte()
                     )
-                    port.write(pollPacket, 100) // Lowered write timeout for speed
+                    synchronized(writeLock) { port.write(pollPacket, 100) } // Lowered write timeout for speed
 
                     // 4. Strict 512-Byte Alignment
                     val bytesRead = port.read(readBuffer, 20)
@@ -120,9 +122,7 @@ class UsbSerialManager @Inject constructor(
                         
                         val type = readBuffer[3].toInt() and 0xFF
                         if (type == 0xA5) { // Video Data
-                            val payload = ByteArray(limitedLen)
-                            System.arraycopy(readBuffer, 4, payload, 0, limitedLen)
-                            h264Decoder.parseAndFeedBytes(payload, limitedLen)
+                            h264Decoder.parseAndFeedBytes(readBuffer, 4, limitedLen)
                         }
                     } else if (bytesRead > 0) {
                         needsRetry = true
@@ -136,7 +136,9 @@ class UsbSerialManager @Inject constructor(
     }
 
     /**
-     * Reusable function to wrap AT Commands in the Proprietary Header
+     * Reusable function to wrap AT Commands in the Proprietary Header.
+     * Runs on the IO scope (never the UI thread: a USB write can block for up to a second)
+     * and shares [writeLock] with the video poll loop so packets never interleave.
      */
     private fun sendCameraCommand(commandString: String) {
         val port = serialPort ?: run {
@@ -144,6 +146,10 @@ class UsbSerialManager @Inject constructor(
             return
         }
 
+        scope.launch { writeCameraCommand(port, commandString) }
+    }
+
+    private fun writeCameraCommand(port: UsbSerialPort, commandString: String) {
         try {
             val commandBytes = commandString.toByteArray(Charsets.US_ASCII)
             val packet = ByteArray(5 + 1 + commandBytes.size)
@@ -157,7 +163,7 @@ class UsbSerialManager @Inject constructor(
 
             System.arraycopy(commandBytes, 0, packet, 6, commandBytes.size)
 
-            port.write(packet, 1000)
+            synchronized(writeLock) { port.write(packet, 1000) }
             Timber.i("DECOVIEW COMMAND SENT: ${commandString.trim()}")
         } catch (e: Exception) {
             Timber.e(e, "Failed to send camera command: $commandString")

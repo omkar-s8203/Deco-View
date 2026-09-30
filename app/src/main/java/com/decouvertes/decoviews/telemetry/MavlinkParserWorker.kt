@@ -9,6 +9,8 @@ import io.dronefleet.mavlink.minimal.MavAutopilot
 import io.dronefleet.mavlink.minimal.MavModeFlag
 import com.decouvertes.decoviews.logging.ProductionLogger
 import com.decouvertes.decoviews.model.AdsbContact
+import com.decouvertes.decoviews.model.CommandResult
+import com.decouvertes.decoviews.model.CompassCalProgress
 import com.decouvertes.decoviews.model.StatusMessage
 import com.decouvertes.decoviews.serial.UsbSerialManager
 import kotlinx.coroutines.Dispatchers
@@ -34,17 +36,16 @@ class MavlinkParserWorker @Inject constructor(
                 Timber.i("MAVLink Parser started.")
                 logger.logTelemetry("MAVLink Parser Engine Started. Waiting for Heartbeat...")
 
+                var lastLoggedState: String? = null
                 while (true) {
-                    val message = connection.next() ?: continue
+                    // null = end of stream (link closed); stop instead of spinning at 100% CPU
+                    val message = connection.next() ?: break
 
                     when (val payload = message.payload) {
                         is Heartbeat -> {
                             // Ignore heartbeats from GCSs, gimbals, ADS-B receivers etc.
                             // so they can't overwrite the autopilot's mode/armed state.
                             if (payload.autopilot().entry() == MavAutopilot.MAV_AUTOPILOT_INVALID) continue
-
-                            Timber.d("MAVLink Heartbeat received: Mode=${payload.customMode()}")
-                            logger.logTelemetry("HEARTBEAT: Sys=${message.originSystemId} Comp=${message.originComponentId} CustomMode=${payload.customMode()}")
 
                             // Map the customMode to a professional label using our new mapper
                             val modeName = VehicleModeMapper.getModeName(
@@ -53,11 +54,19 @@ class MavlinkParserWorker @Inject constructor(
                             )
 
                             val isArmed = payload.baseMode().flagsEnabled(MavModeFlag.MAV_MODE_FLAG_SAFETY_ARMED)
+
+                            // Log only changes, not every 1 Hz heartbeat
+                            val stateKey = "$modeName/${if (isArmed) "ARMED" else "DISARMED"}"
+                            if (stateKey != lastLoggedState) {
+                                lastLoggedState = stateKey
+                                logger.logTelemetry("HEARTBEAT: Sys=${message.originSystemId} Comp=${message.originComponentId} Mode=$modeName Armed=$isArmed")
+                            }
                             telemetryRepository.updateHeartbeat(isArmed, modeName)
                             telemetryRepository.updateDetails {
                                 it.copy(
                                     autopilot = enumLabel(payload.autopilot().entry()?.name, "MAV_AUTOPILOT_"),
                                     vehicleType = enumLabel(payload.type().entry()?.name, "MAV_TYPE_"),
+                                    mavType = payload.type().value(),
                                     systemState = enumLabel(payload.systemStatus().entry()?.name, "MAV_STATE_"),
                                     systemId = message.originSystemId,
                                     componentId = message.originComponentId,
@@ -66,7 +75,6 @@ class MavlinkParserWorker @Inject constructor(
                             }
                         }
                         is SysStatus -> {
-                            Timber.d("MAVLink SysStatus received: Voltage=${payload.voltageBattery()}")
                             val voltage = payload.voltageBattery() / 1000f // MAVLink sends millivolts
                             val percent = payload.batteryRemaining() // 0 to 100 or -1 if unsupported
                             telemetryRepository.updateBattery(voltage, percent)
@@ -222,6 +230,50 @@ class MavlinkParserWorker @Inject constructor(
                         is Statustext -> {
                             val entry = StatusMessage(payload.severity().value(), payload.text().trimEnd('\u0000'), System.currentTimeMillis())
                             telemetryRepository.updateDetails { it.copy(messages = (listOf(entry) + it.messages).take(MAX_MESSAGES)) }
+                        }
+                        is CommandAck -> {
+                            telemetryRepository.reportCommandResult(
+                                CommandResult(commandId = payload.command().value(), result = payload.result().value())
+                            )
+                        }
+                        is CommandLong -> {
+                            // During accelerometer calibration the autopilot asks the GCS for each position
+                            if (payload.command().entry() == MavCmd.MAV_CMD_ACCELCAL_VEHICLE_POS) {
+                                val position = payload.param1().toInt()
+                                telemetryRepository.updateCalibration { it.copy(accelPosition = position) }
+                            }
+                        }
+                        is io.dronefleet.mavlink.ardupilotmega.MagCalProgress -> {
+                            telemetryRepository.updateCalibration { cal ->
+                                cal.copy(
+                                    compass = cal.compass + (payload.compassId() to CompassCalProgress(
+                                        percent = payload.completionPct(),
+                                        status = payload.calStatus().value()
+                                    ))
+                                )
+                            }
+                        }
+                        is MagCalReport -> {
+                            telemetryRepository.updateCalibration { cal ->
+                                cal.copy(
+                                    compass = cal.compass + (payload.compassId() to CompassCalProgress(
+                                        percent = 100,
+                                        status = payload.calStatus().value(),
+                                        fitness = payload.fitness()
+                                    ))
+                                )
+                            }
+                        }
+                        is io.dronefleet.mavlink.ardupilotmega.MagCalReport -> {
+                            telemetryRepository.updateCalibration { cal ->
+                                cal.copy(
+                                    compass = cal.compass + (payload.compassId() to CompassCalProgress(
+                                        percent = 100,
+                                        status = payload.calStatus().value(),
+                                        fitness = payload.fitness()
+                                    ))
+                                )
+                            }
                         }
                         is AdsbVehicle -> {
                             val now = System.currentTimeMillis()

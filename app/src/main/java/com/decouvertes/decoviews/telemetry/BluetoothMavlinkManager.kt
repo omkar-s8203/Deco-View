@@ -40,41 +40,47 @@ class BluetoothMavlinkManager @Inject constructor(
 
         connectionJob = scope.launch {
             val adapter = bluetoothManager.adapter ?: return@launch
-            
-            val pairedDevices = adapter.bondedDevices
-            val device = pairedDevices.find { it.name?.contains(TARGET_DEVICE_NAME, ignoreCase = true) == true }
-            
-            if (device == null) {
-                val pairedNames = pairedDevices.joinToString { it.name ?: "Unknown" }
-                logger.logTelemetry("Target $TARGET_DEVICE_NAME not found. Paired: [$pairedNames]")
-                return@launch
-            }
+            var socket: BluetoothSocket? = null
 
             try {
+                val pairedDevices = adapter.bondedDevices
+                val device = pairedDevices.find { it.name?.contains(TARGET_DEVICE_NAME, ignoreCase = true) == true }
+
+                if (device == null) {
+                    val pairedNames = pairedDevices.joinToString { it.name ?: "Unknown" }
+                    logger.logTelemetry("Target $TARGET_DEVICE_NAME not found. Paired: [$pairedNames]")
+                    return@launch
+                }
+
                 logger.logTelemetry("Connecting to ${device.name}...")
-                bluetoothSocket = device.createInsecureRfcommSocketToServiceRecord(SPP_UUID)
+                socket = device.createInsecureRfcommSocketToServiceRecord(SPP_UUID)
+                bluetoothSocket = socket
                 adapter.cancelDiscovery()
-                
-                bluetoothSocket?.connect()
-                outputStream = bluetoothSocket?.outputStream
-                
-                mavlinkConnection = MavlinkConnection.create(bluetoothSocket?.inputStream, outputStream)
-                
+
+                socket.connect()
+                outputStream = socket.outputStream
+
+                mavlinkConnection = MavlinkConnection.create(socket.inputStream, outputStream)
+
                 logger.logTelemetry("SUCCESS: Bluetooth link to T12 established.")
                 telemetryRepository.updateConnectionStatus(true)
-                
+
                 // Request telemetry streams (Common for ArduPilot/PX4)
                 requestTelemetryStreams()
                 requestHomePosition()
 
-                bluetoothSocket?.inputStream?.let {
-                    mavlinkParserWorker.startParsing(it)
-                }
+                mavlinkParserWorker.startParsing(socket.inputStream)
 
+                // Parsing only returns when the link is gone (drone off, out of range...)
+                logger.logTelemetry("Bluetooth link closed.")
             } catch (e: IOException) {
                 logger.logTelemetry("CRITICAL: Bluetooth Connection Failed.", e)
-                closeConnection()
+            } catch (e: SecurityException) {
+                // Bluetooth permission was denied or revoked
+                logger.logTelemetry("Bluetooth permission missing; cannot connect.", e)
             }
+            // Only tear down our own link: a newer connection may already have replaced it
+            if (socket == null || bluetoothSocket === socket) closeConnection()
         }
     }
 

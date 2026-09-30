@@ -12,7 +12,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Message
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
@@ -38,7 +37,6 @@ import androidx.compose.ui.unit.sp
 import com.decouvertes.decoviews.model.DroneState
 import com.decouvertes.decoviews.model.SYS_STATUS_SENSOR_NAMES
 import com.decouvertes.decoviews.model.VehicleDetails
-import com.decouvertes.decoviews.ui.components.StatusChip
 import com.decouvertes.decoviews.ui.theme.*
 import kotlinx.coroutines.delay
 import java.util.Locale
@@ -59,17 +57,11 @@ private const val RC_TIMEOUT_MS = 2_000L
 private data class Kv(val label: String, val value: String?, val color: Color = HudText)
 
 /**
- * Full vehicle diagnostics (vehicle, position, GPS, attitude, navigation, battery,
- * health, sensors, RC, mission, ADS-B and autopilot messages) in one scrollable page.
+ * Data tab of the Vehicle screen: full diagnostics (vehicle, position, GPS, attitude,
+ * navigation, battery, health, sensors, RC, mission, ADS-B and autopilot messages).
  */
 @Composable
-fun VehicleDataScreen(
-    droneState: DroneState,
-    details: VehicleDetails,
-    isConnecting: Boolean,
-    onConnect: () -> Unit,
-    onBack: () -> Unit
-) {
+fun VehicleDataContent(droneState: DroneState, details: VehicleDetails) {
     // Ticks once a second so "time since" values stay current
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(Unit) {
@@ -86,70 +78,27 @@ fun VehicleDataScreen(
 
     val live = droneState.isConnected
 
-    Surface(modifier = Modifier.fillMaxSize(), color = HudBackground) {
-        Column(Modifier.windowInsetsPadding(WindowInsets.safeDrawing)) {
-            // Header
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 8.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                IconButton(onClick = onBack) {
-                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back to camera", tint = HudText)
-                }
-                Text(
-                    "Vehicle data",
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.Bold,
-                    color = HudText,
-                    modifier = Modifier.weight(1f)
-                )
-                StatusChip(
-                    icon = if (live) Icons.Default.BluetoothConnected else Icons.Default.Bluetooth,
-                    text = when {
-                        live -> "LINK OK"
-                        isConnecting -> "CONNECTING…"
-                        else -> "CONNECT"
-                    },
-                    color = if (live) HudOk else HudAccent,
-                    loading = isConnecting,
-                    onClick = if (live || isConnecting) null else onConnect
-                )
-            }
-
-            if (!live) {
-                Text(
-                    "Not connected. Values will appear once the telemetry link is up.",
-                    color = HudWarn,
-                    style = MaterialTheme.typography.bodySmall,
-                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp)
-                )
-            }
-
-            LazyVerticalStaggeredGrid(
-                columns = StaggeredGridCells.Adaptive(320.dp),
-                contentPadding = PaddingValues(12.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalItemSpacing = 12.dp,
-                modifier = Modifier.fillMaxSize()
-            ) {
-                item { VehicleCard(droneState, details, live, now) }
-                item { PositionCard(droneState, details, live) }
-                item { GpsCard(droneState, details, live) }
-                item { AttitudeCard(droneState, details, live) }
-                item { NavigationCard(droneState, details, live) }
-                item {
-                    BatteryCard(droneState, details, live, capacityMah, onSetCapacity = { editCapacity = true })
-                }
-                item { HealthCard(details, live, now) }
-                item { SensorsCard(details, live) }
-                item { RcCard(details, live, now) }
-                item { MissionCard(details, live) }
-                item { TrafficCard(droneState, details, live) }
-                item(span = StaggeredGridItemSpan.FullLine) { MessagesCard(details, now) }
-            }
+    LazyVerticalStaggeredGrid(
+        columns = StaggeredGridCells.Adaptive(320.dp),
+        contentPadding = PaddingValues(12.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalItemSpacing = 12.dp,
+        modifier = Modifier.fillMaxSize()
+    ) {
+        item { VehicleCard(droneState, details, live, now) }
+        item { PositionCard(droneState, details, live) }
+        item { GpsCard(droneState, details, live) }
+        item { AttitudeCard(droneState, details, live) }
+        item { NavigationCard(droneState, details, live) }
+        item {
+            BatteryCard(droneState, details, live, capacityMah, onSetCapacity = { editCapacity = true })
         }
+        item { HealthCard(details, live, now) }
+        item { SensorsCard(details, live) }
+        item { RcCard(details, live, now) }
+        item { MissionCard(details, live) }
+        item { TrafficCard(droneState, details, live) }
+        item(span = StaggeredGridItemSpan.FullLine) { MessagesCard(details, now) }
     }
 
     if (editCapacity) {
@@ -455,7 +404,7 @@ private fun MessagesCard(d: VehicleDetails, now: Long) {
 // --- Building blocks --------------------------------------------------------
 
 @Composable
-private fun DataCard(icon: ImageVector, title: String, content: @Composable ColumnScope.() -> Unit) {
+internal fun DataCard(icon: ImageVector, title: String, content: @Composable ColumnScope.() -> Unit) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -511,7 +460,7 @@ private fun KvCell(kv: Kv, modifier: Modifier = Modifier) {
 }
 
 @Composable
-private fun EmptyNote(text: String) {
+internal fun EmptyNote(text: String) {
     Text(text, color = HudTextMuted, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 6.dp))
 }
 

@@ -5,8 +5,10 @@ import android.content.Context
 import android.media.MediaMetadataRetriever
 import android.os.Environment
 import android.provider.MediaStore
+import androidx.annotation.OptIn
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
+import androidx.media3.common.util.UnstableApi
 import androidx.media3.effect.BitmapOverlay
 import androidx.media3.effect.OverlayEffect
 import androidx.media3.effect.OverlaySettings
@@ -81,6 +83,8 @@ object VideoWatermarker {
         }
     }
 
+    // Media3's overlay/effects APIs are marked unstable (may change between releases)
+    @OptIn(UnstableApi::class)
     private suspend fun addWatermark(context: Context, input: File, output: File): Boolean {
         val frameWidth = MediaMetadataRetriever().run {
             try {

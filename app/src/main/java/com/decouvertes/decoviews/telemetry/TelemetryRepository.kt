@@ -1,8 +1,13 @@
 package com.decouvertes.decoviews.telemetry
 
+import com.decouvertes.decoviews.model.CalibrationState
+import com.decouvertes.decoviews.model.CommandResult
 import com.decouvertes.decoviews.model.DroneState
 import com.decouvertes.decoviews.model.VehicleDetails
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
@@ -20,6 +25,21 @@ class TelemetryRepository @Inject constructor() {
 
     fun updateDetails(transform: (VehicleDetails) -> VehicleDetails) {
         _details.update(transform)
+    }
+
+    private val _calibration = MutableStateFlow(CalibrationState())
+    val calibration: StateFlow<CalibrationState> = _calibration.asStateFlow()
+
+    fun updateCalibration(transform: (CalibrationState) -> CalibrationState) {
+        _calibration.update(transform)
+    }
+
+    private val _commandResults = MutableSharedFlow<CommandResult>(extraBufferCapacity = 16)
+    /** Autopilot acknowledgements for commands sent from the app. */
+    val commandResults: SharedFlow<CommandResult> = _commandResults.asSharedFlow()
+
+    fun reportCommandResult(result: CommandResult) {
+        _commandResults.tryEmit(result)
     }
 
     fun updateConnectionStatus(isConnected: Boolean) {

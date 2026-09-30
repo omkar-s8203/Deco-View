@@ -39,16 +39,13 @@ class MainActivity : ComponentActivity() {
     ) { _ -> }
 
     private fun checkAndRequestPermissions() {
-        val permissions = mutableListOf(Manifest.permission.CAMERA)
-        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
-            permissions.add(Manifest.permission.RECORD_AUDIO)
-            permissions.add(Manifest.permission.BLUETOOTH_SCAN)
-            permissions.add(Manifest.permission.BLUETOOTH_CONNECT)
-        } else {
-            permissions.add(Manifest.permission.BLUETOOTH)
-            permissions.add(Manifest.permission.BLUETOOTH_ADMIN)
-            permissions.add(Manifest.permission.ACCESS_FINE_LOCATION)
-        }
+        // minSdk is 31 (Android 12), so only the runtime Bluetooth permissions apply.
+        // Audio isn't recorded and location isn't needed, so neither is requested.
+        val permissions = listOf(
+            Manifest.permission.CAMERA,
+            Manifest.permission.BLUETOOTH_SCAN,
+            Manifest.permission.BLUETOOTH_CONNECT
+        )
         
         val missingPermissions = permissions.filter {
             ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
@@ -79,12 +76,9 @@ class MainActivity : ComponentActivity() {
             addAction(UsbManager.ACTION_USB_DEVICE_ATTACHED)
             addAction(UsbManager.ACTION_USB_DEVICE_DETACHED)
         }
-        val flags = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
-            RECEIVER_EXPORTED
-        } else {
-            0
-        }
-        registerReceiver(usbReceiver, filter, flags)
+        // Not exported: the permission result comes from our own PendingIntent and
+        // attach/detach are protected system broadcasts, so no other app needs to reach it.
+        ContextCompat.registerReceiver(this, usbReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
 
         usbRepository.scanForDevices()
 

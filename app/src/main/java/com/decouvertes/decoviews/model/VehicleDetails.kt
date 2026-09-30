@@ -1,15 +1,19 @@
 package com.decouvertes.decoviews.model
 
+import androidx.compose.runtime.Immutable
+
 /**
  * Detailed vehicle telemetry for the Vehicle Data screen. Complements [DroneState]
  * (which drives the flight HUD) with diagnostics a pilot checks before and during a flight.
  * A null field means that value has not been received yet.
  */
+@Immutable
 data class VehicleDetails(
     // Vehicle
     val autopilot: String? = null,
     val firmwareVersion: String? = null,
     val vehicleType: String? = null,
+    val mavType: Int? = null,
     val systemId: Int? = null,
     val componentId: Int? = null,
     val systemState: String? = null,
@@ -74,6 +78,7 @@ data class VehicleDetails(
     val messages: List<StatusMessage> = emptyList()
 )
 
+@Immutable
 data class AdsbContact(
     val icao: Long,
     val callsign: String,
@@ -85,6 +90,7 @@ data class AdsbContact(
     val lastSeenMs: Long
 )
 
+@Immutable
 data class StatusMessage(val severity: Int, val text: String, val timeMs: Long) {
     /** MAV_SEVERITY: 0-3 are errors, 4 warning, 5+ info. */
     val isError get() = severity <= 3

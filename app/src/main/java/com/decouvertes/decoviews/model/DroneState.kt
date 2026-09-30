@@ -1,10 +1,12 @@
 package com.decouvertes.decoviews.model
 
+import androidx.compose.runtime.Immutable
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.sin
 import kotlin.math.sqrt
 
+@Immutable
 data class DroneState(
     val isConnected: Boolean = false,
     val hasHeartbeat: Boolean = false,

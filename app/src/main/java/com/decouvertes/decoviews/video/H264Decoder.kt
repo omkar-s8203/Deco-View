@@ -9,6 +9,7 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import timber.log.Timber
 import java.nio.ByteBuffer
 import javax.inject.Inject
@@ -26,8 +27,11 @@ class H264Decoder @Inject constructor(
     private var decoderJob: Job? = null
     private val scope = CoroutineScope(Dispatchers.Default + SupervisorJob())
 
+    private val lock = Any()
     private val buffer = ByteArray(2 * 1024 * 1024)
     private var bufferLength = 0
+    private var scanIndex = 0
+    private val sampleInfo = MediaCodec.BufferInfo()
 
     private var spsBytes: ByteArray? = null
     private var ppsBytes: ByteArray? = null
@@ -47,85 +51,97 @@ class H264Decoder @Inject constructor(
         }
     }
 
-    fun parseAndFeedBytes(data: ByteArray, length: Int) {
+    /**
+     * Appends [length] bytes of Annex-B H.264 from [data] at [offset] and feeds every
+     * complete NAL unit to the decoder. Called from the USB read thread; synchronized
+     * with [release] so a surface change can't pull the buffer out from under it.
+     * NAL units are handed to the decoder straight from the reassembly buffer (no copies).
+     */
+    fun parseAndFeedBytes(data: ByteArray, offset: Int, length: Int) {
+        synchronized(lock) { parseLocked(data, offset, length) }
+    }
+
+    private fun parseLocked(data: ByteArray, offset: Int, length: Int) {
         if (targetSurface == null) return
 
         if (bufferLength + length > buffer.size) {
             bufferLength = 0
+            scanIndex = 0
             hasReceivedKeyframe = false
         }
 
-        System.arraycopy(data, 0, buffer, bufferLength, length)
+        System.arraycopy(data, offset, buffer, bufferLength, length)
         bufferLength += length
 
-        var searchIndex = 0
+        // buffer[0] starts the NAL being assembled; look for the next start code, resuming
+        // where the previous call stopped instead of rescanning the whole NAL each time.
+        var searchIndex = scanIndex
         while (searchIndex < bufferLength - 3) {
-            if (buffer[searchIndex] == 0x00.toByte() && buffer[searchIndex + 1] == 0x00.toByte()) {
-                var startCodeLength = 0
-                if (buffer[searchIndex + 2] == 0x01.toByte()) {
-                    startCodeLength = 3
-                } else if (buffer[searchIndex + 2] == 0x00.toByte() && buffer[searchIndex + 3] == 0x01.toByte()) {
-                    startCodeLength = 4
+            if (buffer[searchIndex] == ZERO && buffer[searchIndex + 1] == ZERO) {
+                val startCodeLength = when {
+                    buffer[searchIndex + 2] == ONE -> 3
+                    buffer[searchIndex + 2] == ZERO && buffer[searchIndex + 3] == ONE -> 4
+                    else -> 0
                 }
-
                 if (startCodeLength > 0) {
                     if (searchIndex > 0) {
-                        val nal = ByteArray(searchIndex)
-                        System.arraycopy(buffer, 0, nal, 0, searchIndex)
-                        processNalUnit(nal)
+                        // buffer[0, searchIndex) is a complete NAL unit
+                        processNalUnit(searchIndex)
 
                         val remaining = bufferLength - searchIndex
                         System.arraycopy(buffer, searchIndex, buffer, 0, remaining)
                         bufferLength = remaining
-                        searchIndex = 0
-                    } else {
-                        searchIndex += startCodeLength
                     }
-                } else {
-                    searchIndex++
+                    // Skip the start code at the head of the buffer
+                    searchIndex = if (searchIndex > 0) startCodeLength else searchIndex + startCodeLength
+                    continue
                 }
-            } else {
-                searchIndex++
             }
+            searchIndex++
         }
+        scanIndex = searchIndex
     }
 
-    private fun processNalUnit(nalUnit: ByteArray) {
-        val startCodeLen = if (nalUnit[2] == 0x00.toByte()) 4 else 3
-        if (nalUnit.size <= startCodeLen) return
-        val nalType = nalUnit[startCodeLen].toInt() and 0x1F
+    /** Handles the NAL unit in buffer[0, length) (including its start code). */
+    private fun processNalUnit(length: Int) {
+        if (length < 4) return
+        val startCodeLen = if (buffer[2] == ZERO) 4 else 3
+        if (length <= startCodeLen) return
+        val nalType = buffer[startCodeLen].toInt() and 0x1F
 
         when (nalType) {
             7 -> {
                 if (spsBytes == null) {
-                    spsBytes = nalUnit
+                    spsBytes = buffer.copyOf(length)
                     attemptConfiguration()
                 }
             }
             8 -> {
                 if (ppsBytes == null) {
-                    ppsBytes = nalUnit
+                    ppsBytes = buffer.copyOf(length)
                     attemptConfiguration()
                 }
             }
             5 -> {
                 hasReceivedKeyframe = true
-                if (isConfigured) feedDecoder(nalUnit)
+                if (isConfigured) feedDecoder(length, nalType)
             }
             else -> {
                 if (isConfigured && hasReceivedKeyframe) {
-                    feedDecoder(nalUnit)
+                    feedDecoder(length, nalType)
                 }
             }
         }
     }
 
     private fun attemptConfiguration() {
-        if (isConfigured || spsBytes == null || ppsBytes == null || targetSurface == null) return
+        if (isConfigured || targetSurface == null) return
+        val sps = spsBytes ?: return
+        val pps = ppsBytes ?: return
         try {
             val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, 1280, 720)
-            format.setByteBuffer("csd-0", ByteBuffer.wrap(spsBytes))
-            format.setByteBuffer("csd-1", ByteBuffer.wrap(ppsBytes))
+            format.setByteBuffer("csd-0", ByteBuffer.wrap(sps))
+            format.setByteBuffer("csd-1", ByteBuffer.wrap(pps))
             format.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 1024 * 1024)
 
             currentFormat = format
@@ -143,12 +159,9 @@ class H264Decoder @Inject constructor(
         }
     }
 
-    private fun feedDecoder(frame: ByteArray) {
+    private fun feedDecoder(length: Int, nalType: Int) {
         val codec = mediaCodec ?: return
         try {
-            val startCodeLen = if (frame.size > 3 && frame[2] == 0x00.toByte()) 4 else 3
-            val nalType = frame[startCodeLen].toInt() and 0x1F
-            
             // SPS(7), PPS(8), and IDR(5) are all critical for starting a stream/recording
             val isHeaderOrKeyframe = nalType == 7 || nalType == 8 || nalType == 5
             val flags = if (isHeaderOrKeyframe) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0
@@ -157,13 +170,13 @@ class H264Decoder @Inject constructor(
             if (index >= 0) {
                 val inputBuffer = codec.getInputBuffer(index)
                 inputBuffer?.clear()
-                inputBuffer?.put(frame)
-                
-                val info = MediaCodec.BufferInfo()
-                info.set(0, frame.size, System.nanoTime() / 1000, flags)
-                
-                onSampleDecoded?.invoke(ByteBuffer.wrap(frame), info)
-                codec.queueInputBuffer(index, 0, frame.size, info.presentationTimeUs, info.flags)
+                inputBuffer?.put(buffer, 0, length)
+
+                sampleInfo.set(0, length, System.nanoTime() / 1000, flags)
+
+                // The recorder copies the sample synchronously, so wrapping the live buffer is safe
+                onSampleDecoded?.invoke(ByteBuffer.wrap(buffer, 0, length), sampleInfo)
+                codec.queueInputBuffer(index, 0, length, sampleInfo.presentationTimeUs, sampleInfo.flags)
             }
         } catch (e: Exception) { }
     }
@@ -181,7 +194,7 @@ class H264Decoder @Inject constructor(
                             videoRepository.updateStreamingState(true)
                             videoRepository.updateResolution(1280, 720)
                         }
-                        _frameCount.value++
+                        _frameCount.update { it + 1 }
                     }
                 } catch (e: Exception) { break }
             }
@@ -189,6 +202,10 @@ class H264Decoder @Inject constructor(
     }
 
     fun release() {
+        synchronized(lock) { releaseLocked() }
+    }
+
+    private fun releaseLocked() {
         isConfigured = false
         hasReceivedKeyframe = false
         decoderJob?.cancel()
@@ -199,6 +216,7 @@ class H264Decoder @Inject constructor(
         } finally {
             mediaCodec = null
             bufferLength = 0
+            scanIndex = 0
             spsBytes = null
             ppsBytes = null
             currentFormat = null
@@ -207,3 +225,6 @@ class H264Decoder @Inject constructor(
         }
     }
 }
+
+private const val ZERO: Byte = 0x00
+private const val ONE: Byte = 0x01

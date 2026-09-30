@@ -38,6 +38,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
@@ -91,13 +92,13 @@ fun DashboardScreen(
     val lightEnabled by videoViewModel.lightEnabled.collectAsState()
     val isStreaming by videoViewModel.isStreaming.collectAsState()
     val droneState by mavlinkViewModel.droneState.collectAsState()
-    val vehicleDetails by mavlinkViewModel.details.collectAsState()
 
     var showControlPanel by rememberSaveable { mutableStateOf(false) }
     var controlsVisible by rememberSaveable { mutableStateOf(true) }
     var showGallery by remember { mutableStateOf(false) }
-    var showVehicleData by rememberSaveable { mutableStateOf(false) }
-    BackHandler(enabled = showVehicleData) { showVehicleData = false }
+    // Vehicle screen (Data / Control tabs); null = closed
+    var vehicleTab by rememberSaveable { mutableStateOf<VehicleTab?>(null) }
+    BackHandler(enabled = vehicleTab != null) { vehicleTab = null }
     var pendingAction by remember { mutableStateOf<PendingAction?>(null) }
 
     val prefs = remember { context.getSharedPreferences(PREFS, Context.MODE_PRIVATE) }
@@ -341,7 +342,8 @@ fun DashboardScreen(
                             isProcessingVideo = isProcessingVideo,
                             panelOpen = showControlPanel,
                             onTogglePanel = { showControlPanel = !showControlPanel },
-                            onOpenData = { showVehicleData = true },
+                            onOpenData = { vehicleTab = VehicleTab.DATA },
+                            onOpenControl = { vehicleTab = VehicleTab.CONTROL },
                             onLinkClick = ::onLinkChipClick,
                             modifier = Modifier
                                 .align(Alignment.TopStart)
@@ -413,7 +415,8 @@ fun DashboardScreen(
                                 )
                             },
                             onHelp = { showGuide = true },
-                            onVehicleData = { showVehicleData = true },
+                            onVehicleData = { vehicleTab = VehicleTab.DATA },
+                            onDroneControl = { vehicleTab = VehicleTab.CONTROL },
                             modifier = Modifier.align(Alignment.CenterEnd)
                         )
                     }
@@ -472,17 +475,23 @@ fun DashboardScreen(
             })
         }
 
+        // Drawn over the HUD; the video underneath keeps running (and recording)
+        // Plain holder (not state): keeps showing the last tab during the exit animation
+        val lastVehicleTab = remember { arrayOf(VehicleTab.DATA) }
+        vehicleTab?.let { lastVehicleTab[0] = it }
         AnimatedVisibility(
-            visible = showVehicleData,
+            visible = vehicleTab != null,
             enter = slideInVertically { it } + fadeIn(),
             exit = slideOutVertically { it } + fadeOut()
         ) {
-            VehicleDataScreen(
+            VehicleScreen(
+                tab = vehicleTab ?: lastVehicleTab[0],
+                onTabChange = { vehicleTab = it },
                 droneState = droneState,
-                details = vehicleDetails,
+                mavlinkViewModel = mavlinkViewModel,
                 isConnecting = isConnecting,
                 onConnect = ::onLinkChipClick,
-                onBack = { showVehicleData = false }
+                onBack = { vehicleTab = null }
             )
         }
 
@@ -502,6 +511,7 @@ private fun TopStatusBar(
     panelOpen: Boolean,
     onTogglePanel: () -> Unit,
     onOpenData: () -> Unit,
+    onOpenControl: () -> Unit,
     onLinkClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -511,13 +521,17 @@ private fun TopStatusBar(
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         // Labelled pills so first-time users know where things are
+        // Icon-only on narrow (portrait) screens so the status chips keep their room
+        val compact = LocalConfiguration.current.screenWidthDp < 600
         PillButton(
             icon = if (panelOpen) Icons.Default.Close else Icons.Default.Flight,
             label = if (panelOpen) "CLOSE" else "FLIGHT",
             active = panelOpen,
+            compact = compact,
             onClick = onTogglePanel
         )
-        PillButton(icon = Icons.Default.Dashboard, label = "DATA", active = false, onClick = onOpenData)
+        PillButton(icon = Icons.Default.Dashboard, label = "DATA", active = false, compact = compact, onClick = onOpenData)
+        PillButton(icon = Icons.Default.Gamepad, label = "CONTROL", active = false, compact = compact, onClick = onOpenControl)
 
         Row(
             modifier = Modifier
@@ -561,21 +575,22 @@ private fun TopStatusBar(
 }
 
 @Composable
-private fun PillButton(icon: ImageVector, label: String, active: Boolean, onClick: () -> Unit) {
+private fun PillButton(icon: ImageVector, label: String, active: Boolean, compact: Boolean, onClick: () -> Unit) {
     Surface(
         onClick = onClick,
         shape = RoundedCornerShape(50),
         color = if (active) HudAccent else HudGlass,
-        border = BorderStroke(1.dp, if (active) HudAccent else HudGlassBorder)
+        border = BorderStroke(1.dp, if (active) HudAccent else HudGlassBorder),
+        modifier = Modifier.semantics { contentDescription = label }
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+            modifier = Modifier.padding(horizontal = if (compact) 10.dp else 14.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             val tint = if (active) HudBackground else HudText
             Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(18.dp))
-            Text(label, style = HudValueSmall, color = tint)
+            if (!compact) Text(label, style = HudValueSmall, color = tint)
         }
     }
 }
@@ -693,6 +708,7 @@ private fun CameraSidebar(
     onRotate: () -> Unit,
     onHelp: () -> Unit,
     onVehicleData: () -> Unit,
+    onDroneControl: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     var moreOpen by remember { mutableStateOf(false) }
@@ -744,6 +760,7 @@ private fun CameraSidebar(
                 MoreMenuItem(Icons.Default.PictureInPicture, "Picture-in-picture") { moreOpen = false; onPip() }
                 MoreMenuItem(Icons.Default.ScreenRotation, "Rotate screen") { moreOpen = false; onRotate() }
                 MoreMenuItem(Icons.Default.Dashboard, "Vehicle data") { moreOpen = false; onVehicleData() }
+                MoreMenuItem(Icons.Default.Gamepad, "Drone control") { moreOpen = false; onDroneControl() }
                 MoreMenuItem(Icons.AutoMirrored.Filled.HelpOutline, "Quick guide") { moreOpen = false; onHelp() }
             }
         }
@@ -810,6 +827,7 @@ private fun QuickGuideDialog(onDismiss: () -> Unit) {
             ) {
                 GuideRow(Icons.Default.Usb, "Video", "Plug the video receiver into USB and allow access when asked. The live feed appears automatically.")
                 GuideRow(Icons.Default.Bluetooth, "Connect", "Tap CONNECT in the top bar to link to the drone's telemetry over Bluetooth.")
+                GuideRow(Icons.Default.Gamepad, "Drone control", "Tap CONTROL to change flight modes, test motors, calibrate sensors and more.")
                 GuideRow(Icons.Default.Dashboard, "Vehicle data", "Tap DATA for full telemetry: GPS, battery, sensor health, EKF, vibration, RC input, mission, ADS-B and autopilot messages.")
                 GuideRow(Icons.Default.Flight, "Fly", "Tap FLIGHT to open the flight controls. Press and hold ARM for 1 second to arm. Takeoff, Land and RTL ask before they run.")
                 GuideRow(Icons.Default.Videocam, "Capture", "Use PHOTO and REC on the right. Photos and videos are saved to the gallery.")
