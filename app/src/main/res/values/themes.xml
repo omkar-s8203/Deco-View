@@ -1,8 +1,7 @@
-﻿<?xml version="1.0" encoding="utf-8"?>
+<?xml version="1.0" encoding="utf-8"?>
 <resources>
 
     <style name="Theme.DecoViews" parent="android:Theme.Material.NoActionBar">
         <item name="android:windowBackground">#FF0B0B0C</item>
-        <item name="android:windowSplashScreenBackground">#FF0B0B0C</item>
     </style>
 </resources>

@@ -43,13 +43,19 @@ class MainActivity : ComponentActivity() {
     ) { _ -> }
 
     private fun checkAndRequestPermissions() {
-        // minSdk is 31 (Android 12), so only the runtime Bluetooth permissions apply.
         // Audio isn't recorded and location isn't needed, so neither is requested.
-        val permissions = listOf(
-            Manifest.permission.CAMERA,
-            Manifest.permission.BLUETOOTH_SCAN,
-            Manifest.permission.BLUETOOTH_CONNECT
-        )
+        val permissions = buildList {
+            add(Manifest.permission.CAMERA)
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
+                // Android 12+: Bluetooth needs runtime permissions
+                add(Manifest.permission.BLUETOOTH_SCAN)
+                add(Manifest.permission.BLUETOOTH_CONNECT)
+            }
+            if (android.os.Build.VERSION.SDK_INT <= android.os.Build.VERSION_CODES.P) {
+                // Android 9: saving photos/videos to the gallery needs storage access
+                add(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+            }
+        }
         
         val missingPermissions = permissions.filter {
             ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED

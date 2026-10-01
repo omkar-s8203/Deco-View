@@ -5,7 +5,10 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.content.pm.PackageManager
 import android.location.Geocoder
+import android.location.Location
 import android.location.LocationManager
+import android.os.Build
+import androidx.core.location.LocationManagerCompat
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -31,6 +34,13 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Locale
 import javax.inject.Inject
+
+/** Providers to try, coarse first. The fused provider only exists on Android 12+. */
+private val LOCATION_PROVIDERS: List<String> = buildList {
+    add(LocationManager.NETWORK_PROVIDER)
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) add(LocationManager.FUSED_PROVIDER)
+    add(LocationManager.GPS_PROVIDER)
+}
 
 /** Where the forecast is for. */
 enum class WeatherSource(val label: String) {
@@ -96,9 +106,10 @@ class WeatherViewModel @Inject constructor(
     fun usePhoneLocation() {
         if (!hasLocationPermission) return
         val lm = context.getSystemService(LocationManager::class.java) ?: return
-        val provider = listOf(LocationManager.NETWORK_PROVIDER, LocationManager.FUSED_PROVIDER, LocationManager.GPS_PROVIDER)
+        val provider = LOCATION_PROVIDERS
             .firstOrNull { runCatching { lm.isProviderEnabled(it) }.getOrDefault(false) } ?: return
-        lm.getCurrentLocation(provider, null, ContextCompat.getMainExecutor(context)) { location ->
+        val noCancel: android.os.CancellationSignal? = null
+        LocationManagerCompat.getCurrentLocation(lm, provider, noCancel, ContextCompat.getMainExecutor(context)) { location: Location? ->
             if (location != null) {
                 phoneLocation = location.latitude to location.longitude
                 refreshNow()
@@ -136,7 +147,7 @@ class WeatherViewModel @Inject constructor(
         phoneLocation?.let { return WeatherPlace(it.first, it.second, WeatherSource.PHONE) }
         if (hasLocationPermission) {
             val lm = context.getSystemService(LocationManager::class.java)
-            val last = listOf(LocationManager.FUSED_PROVIDER, LocationManager.NETWORK_PROVIDER, LocationManager.GPS_PROVIDER)
+            val last = LOCATION_PROVIDERS
                 .firstNotNullOfOrNull { runCatching { lm?.getLastKnownLocation(it) }.getOrNull() }
             if (last != null) return WeatherPlace(last.latitude, last.longitude, WeatherSource.PHONE)
         }

@@ -12,7 +12,7 @@ android {
 
     defaultConfig {
         applicationId = "com.decouvertes.decoviews"
-        minSdk = 31 // Android 12 target
+        minSdk = 28 // Android 9: MK15 ground station (Qualcomm)
         targetSdk = 35
         versionCode = 1
         versionName = "1.0"

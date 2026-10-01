@@ -154,7 +154,9 @@ class VideoViewModel @Inject constructor(
             // Fixed 16:9 video window; seamless resize off because this is video content
             val params = android.app.PictureInPictureParams.Builder()
                 .setAspectRatio(android.util.Rational(16, 9))
-                .setSeamlessResizeEnabled(false)
+                .apply {
+                    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) setSeamlessResizeEnabled(false)
+                }
                 .build()
             context.enterPictureInPictureMode(params)
         }

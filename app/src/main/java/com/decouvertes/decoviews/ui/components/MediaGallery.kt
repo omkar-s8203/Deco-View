@@ -31,6 +31,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.res.painterResource
 import coil.compose.AsyncImage
+import com.decouvertes.decoviews.util.GalleryStore
 import com.decouvertes.decoviews.R
 import com.decouvertes.decoviews.ui.theme.*
 import kotlinx.coroutines.Dispatchers
@@ -224,11 +225,9 @@ fun MediaThumbnail(item: MediaItem) {
 private fun loadMedia(context: Context): List<MediaItem> {
     val items = mutableListOf<MediaItem>()
     
-    val photoSelection = "${MediaStore.Images.Media.RELATIVE_PATH} LIKE ?"
-    val photoArgs = arrayOf("%Pictures/DecoView%")
-    
-    val videoSelection = "${MediaStore.Video.Media.RELATIVE_PATH} LIKE ?"
-    val videoArgs = arrayOf("%Movies/DecoView%")
+    // Path column differs between Android 9 and 10+ (see GalleryStore)
+    val (photoSelection, photoArgs) = GalleryStore.selection(isVideo = false)
+    val (videoSelection, videoArgs) = GalleryStore.selection(isVideo = true)
 
     try {
         // 1. Fetch Images

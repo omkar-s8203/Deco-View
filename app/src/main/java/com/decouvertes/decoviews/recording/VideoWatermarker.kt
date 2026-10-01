@@ -1,10 +1,7 @@
 package com.decouvertes.decoviews.recording
 
-import android.content.ContentValues
 import android.content.Context
 import android.media.MediaMetadataRetriever
-import android.os.Environment
-import android.provider.MediaStore
 import androidx.annotation.OptIn
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
@@ -18,6 +15,7 @@ import androidx.media3.transformer.Effects
 import androidx.media3.transformer.ExportException
 import androidx.media3.transformer.ExportResult
 import androidx.media3.transformer.Transformer
+import com.decouvertes.decoviews.util.GalleryStore
 import com.decouvertes.decoviews.util.Watermark
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -132,26 +130,11 @@ object VideoWatermarker {
     }
 
     private fun publishToGallery(context: Context, file: File, displayName: String): Boolean {
-        val resolver = context.contentResolver
-        val values = ContentValues().apply {
-            put(MediaStore.Video.Media.DISPLAY_NAME, displayName)
-            put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
-            put(MediaStore.Video.Media.RELATIVE_PATH, Environment.DIRECTORY_MOVIES + "/DecoView")
-            put(MediaStore.Video.Media.IS_PENDING, 1)
-        }
-        val uri = resolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values) ?: return false
-        return try {
-            resolver.openOutputStream(uri)?.use { out -> file.inputStream().use { it.copyTo(out) } }
-                ?: throw IllegalStateException("No output stream for $uri")
-            values.clear()
-            values.put(MediaStore.Video.Media.IS_PENDING, 0)
-            resolver.update(uri, values, null, null)
-            Timber.i("Video saved to Movies/DecoView/$displayName")
+        val saved = GalleryStore.save(context, displayName, "video/mp4", isVideo = true) { out ->
+            file.inputStream().use { it.copyTo(out) }
             true
-        } catch (e: Exception) {
-            Timber.e(e, "Failed to publish video")
-            resolver.delete(uri, null, null)
-            false
         }
+        if (saved) Timber.i("Video saved to Movies/DecoView/$displayName")
+        return saved
     }
 }
