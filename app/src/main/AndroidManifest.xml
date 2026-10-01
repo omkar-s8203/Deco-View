@@ -16,9 +16,10 @@
     <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" android:maxSdkVersion="30" />
     <uses-permission android:name="android.permission.BLUETOOTH_SCAN" android:usesPermissionFlags="neverForLocation" />
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
-    <!-- Location was only needed for Bluetooth before Android 12; minSdk is 31 -->
+    <!-- Precise location isn't needed (Bluetooth uses neverForLocation on Android 12+) -->
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" android:maxSdkVersion="30" />
-    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" android:maxSdkVersion="30" />
+    <!-- Approximate location: weather for the pilot's area, asked only when "Use my location" is tapped -->
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
 
     <!-- Voice alerts: lets the app find the phone's text-to-speech engine (Android 11+) -->
     <queries>

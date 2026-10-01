@@ -12,6 +12,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -40,6 +41,8 @@ import com.decouvertes.decoviews.telemetry.VehicleModeMapper
 import com.decouvertes.decoviews.ui.components.HudConfirmDialog
 import com.decouvertes.decoviews.ui.theme.*
 import java.util.Locale
+import kotlin.math.ceil
+import kotlin.math.max
 import kotlin.math.roundToInt
 
 /**
@@ -61,8 +64,25 @@ fun MissionPlannerContent(
     val plannedHome by vm.plannedHome.collectAsState()
     val transfer by vm.transfer.collectAsState()
     val notice by vm.notice.collectAsState()
+    val terrain by vm.terrain.collectAsState()
+    val safetyMargin by vm.safetyMargin.collectAsState()
+    var showTerrain by rememberSaveable { mutableStateOf(false) }
+    var terrainExpanded by rememberSaveable { mutableStateOf(false) }
+    var terrainCursor by remember { mutableStateOf<Int?>(null) }
+    var confirmTerrainWrite by remember { mutableStateOf(false) }
+    var showAutoFix by remember { mutableStateOf(false) }
+    val autoFixing by vm.autoFixing.collectAsState()
+    val autoFixResult by vm.autoFixResult.collectAsState()
+    val profile = (terrain as? TerrainState.Ready)?.profile
+    LaunchedEffect(profile) { terrainCursor = null }
+    val dangerRuns = remember(profile) { profile?.dangerRuns() ?: emptyList() }
+    val cursorPosition = terrainCursor?.let { profile?.samples?.getOrNull(it) }?.let { it.lat to it.lon }
 
     var addMode by rememberSaveable { mutableStateOf(true) }
+    // Rally mode: map taps place rally points instead of waypoints
+    var rallyMode by rememberSaveable { mutableStateOf(false) }
+    val rallyPoints by vm.rallyPoints.collectAsState()
+    val selectedRally by vm.selectedRally.collectAsState()
     var layer by rememberSaveable { mutableStateOf(MapLayer.STREET) }
     var confirmStart by remember { mutableStateOf(false) }
     var confirmClearDrone by remember { mutableStateOf(false) }
@@ -86,49 +106,108 @@ fun MissionPlannerContent(
         uri?.let { vm.loadFromFile(it) }
     }
 
+    // Map on top, terrain graph below it (never covering the map or its buttons)
     val map: @Composable (Modifier) -> Unit = { modifier ->
-        Box(modifier) {
-            MissionMap(
-                items = items,
-                selectedKey = selectedKey,
-                activeIndex = activeIndex,
-                home = home,
-                vehicle = vehicle,
-                layer = layer,
-                camera = camera,
-                onMapTap = { lat, lon -> if (addMode) vm.addWaypoint(lat, lon) else vm.select(null) },
-                onItemTap = { vm.select(it) },
-                onItemDragged = { key, lat, lon -> vm.move(key, lat, lon) },
-                modifier = Modifier.fillMaxSize()
-            )
-            MapControls(
-                addMode = addMode,
-                onToggleAdd = { addMode = !addMode },
-                layer = layer,
-                onToggleLayer = { layer = if (layer == MapLayer.STREET) MapLayer.TOPO else MapLayer.STREET },
-                onCenterDrone = vehicle?.let { v -> { camera.centerOn(v.lat, v.lon) } },
-                onFitMission = {
-                    val pts = items.filter { it.isOnMap }.map { it.latitude to it.longitude } + listOfNotNull(home?.let { it.lat to it.lon })
-                    camera.fit(pts)
-                },
-                modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .padding(10.dp)
-            )
-            StatsBar(stats.distanceM, stats.durationS(cruiseSpeed), stats.waypoints, stats.maxAltitudeM, Modifier.align(Alignment.BottomStart).padding(10.dp))
-            if (addMode) {
-                Text(
-                    "Tap the map to add a waypoint",
-                    color = HudBackground,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier
-                        .align(Alignment.TopCenter)
-                        .padding(top = 10.dp)
-                        .clip(RoundedCornerShape(50))
-                        .background(HudAccent)
-                        .padding(horizontal = 12.dp, vertical = 6.dp)
-                )
+        BoxWithConstraints(modifier) {
+            val graphHeight = if (maxHeight < 520.dp) 120.dp else 170.dp
+            Column(Modifier.fillMaxSize()) {
+                BoxWithConstraints(
+                    Modifier
+                        .fillMaxWidth()
+                        .weight(if (showTerrain && terrainExpanded) 0.3f else 1f)
+                ) {
+                    // Short map: buttons become one compact row
+                    val compactControls = maxHeight < 400.dp
+                    MissionMap(
+                        items = items,
+                        selectedKey = selectedKey,
+                        activeIndex = activeIndex,
+                        home = home,
+                        vehicle = vehicle,
+                        layer = layer,
+                        camera = camera,
+                        dangerRuns = dangerRuns,
+                        cursor = if (showTerrain) cursorPosition else null,
+                        onMapTap = { lat, lon ->
+                            when {
+                                addMode && rallyMode -> vm.addRally(lat, lon)
+                                addMode -> vm.addWaypoint(lat, lon)
+                                else -> { vm.select(null); vm.selectRally(null) }
+                            }
+                        },
+                        onItemTap = { vm.select(it) },
+                        onItemDragged = { key, lat, lon -> vm.move(key, lat, lon) },
+                        rallyPoints = rallyPoints,
+                        selectedRallyKey = selectedRally,
+                        onRallyTap = { vm.selectRally(it) },
+                        onRallyDragged = { key, lat, lon -> vm.moveRally(key, lat, lon) },
+                        modifier = Modifier.fillMaxSize()
+                    )
+                    MapControls(
+                        addMode = addMode,
+                        onToggleAdd = { addMode = !addMode },
+                        layer = layer,
+                        onToggleLayer = { layer = if (layer == MapLayer.STREET) MapLayer.TOPO else MapLayer.STREET },
+                        onCenterDrone = vehicle?.let { v -> { camera.centerOn(v.lat, v.lon) } },
+                        rallyOn = rallyMode,
+                        onToggleRally = {
+                            rallyMode = !rallyMode
+                            if (rallyMode) addMode = true
+                        },
+                        terrainOn = showTerrain,
+                        terrainAlert = profile != null && profile.dangerCount > 0,
+                        onToggleTerrain = { showTerrain = !showTerrain },
+                        onFitMission = {
+                            val pts = items.filter { it.isOnMap }.map { it.latitude to it.longitude } + listOfNotNull(home?.let { it.lat to it.lon })
+                            camera.fit(pts)
+                        },
+                        horizontal = compactControls,
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .padding(8.dp)
+                    )
+                    if (!showTerrain) {
+                        StatsBar(stats.distanceM, stats.durationS(cruiseSpeed), stats.waypoints, stats.maxAltitudeM, Modifier.align(Alignment.BottomStart).padding(10.dp))
+                    }
+                    // Hint only until the first waypoint (or rally point) is placed
+                    if (addMode && (if (rallyMode) rallyPoints.isEmpty() else items.none { it.isOnMap })) {
+                        Text(
+                            if (rallyMode) "Tap the map to add a rally point" else "Tap the map to add a waypoint",
+                            color = HudBackground,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier
+                                // Compact: just below the button row (the stats box is at the bottom)
+                                .align(Alignment.TopCenter)
+                                .padding(start = 10.dp, end = 10.dp, top = if (compactControls) 68.dp else 10.dp)
+                                .clip(RoundedCornerShape(50))
+                                .background(HudAccent)
+                                .padding(horizontal = 12.dp, vertical = 6.dp)
+                        )
+                    }
+                }
+                if (showTerrain) {
+                    TerrainPanel(
+                        state = terrain,
+                        safetyMargin = safetyMargin,
+                        onSafetyMarginChange = { vm.setSafetyMargin(it) },
+                        cursorIndex = terrainCursor,
+                        onCursorChange = { terrainCursor = it },
+                        expanded = terrainExpanded,
+                        onToggleExpanded = { terrainExpanded = !terrainExpanded },
+                        onRetry = { vm.retryTerrain() },
+                        onClose = { showTerrain = false },
+                        graphHeight = graphHeight,
+                        autoFixing = autoFixing,
+                        autoFixResult = autoFixResult,
+                        onAutoFix = { showAutoFix = true },
+                        onUndoAutoFix = { vm.undoAutoFix() },
+                        onDismissAutoFix = { vm.dismissAutoFixResult() },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .then(if (terrainExpanded) Modifier.weight(0.7f) else Modifier)
+                    )
+                }
             }
         }
     }
@@ -145,6 +224,28 @@ fun MissionPlannerContent(
             linked = linked,
             isCopter = VehicleModeMapper.isCopter(details.mavType),
             vm = vm,
+            terrainWarning = profile?.let { p ->
+                when {
+                    p.collides -> "The flight path goes through the terrain (lowest ${p.lowest?.clearance?.roundToInt()} m)."
+                    p.dangerCount > 0 -> "The flight path comes within ${p.lowest?.clearance?.roundToInt()} m of the ground (margin ${safetyMargin.roundToInt()} m)."
+                    else -> null
+                }
+            },
+            terrainCollides = profile?.collides == true,
+            onShowTerrain = { showTerrain = true },
+            rallyPoints = rallyPoints,
+            selectedRally = selectedRally,
+            rallyMode = rallyMode,
+            onToggleRallyMode = {
+                rallyMode = !rallyMode
+                if (rallyMode) addMode = true
+            },
+            droneHasPosition = droneState.isConnected && droneState.hasPosition,
+            onAutoFix = {
+                showTerrain = true
+                showAutoFix = true
+            },
+            onWrite = { if (profile?.collides == true) confirmTerrainWrite = true else vm.writeToVehicle() },
             onSaveFile = { saveLauncher.launch("mission.waypoints") },
             onLoadFile = { loadLauncher.launch(arrayOf("*/*")) },
             onStart = { confirmStart = true },
@@ -160,9 +261,10 @@ fun MissionPlannerContent(
                 panel(Modifier.width(360.dp).fillMaxHeight())
             }
         } else {
+            // Portrait: map + graph get more room while the terrain graph is open
             Column(Modifier.fillMaxSize()) {
-                map(Modifier.fillMaxWidth().weight(0.5f))
-                panel(Modifier.fillMaxWidth().weight(0.5f))
+                map(Modifier.fillMaxWidth().weight(if (showTerrain) 0.7f else 0.5f))
+                panel(Modifier.fillMaxWidth().weight(if (showTerrain) 0.3f else 0.5f))
             }
         }
     }
@@ -176,6 +278,28 @@ fun MissionPlannerContent(
             confirmColor = HudAccent,
             onConfirm = { confirmStart = false; vm.startMission() },
             onDismiss = { confirmStart = false }
+        )
+    }
+    if (showAutoFix) {
+        AutoFixDialog(
+            safetyMargin = safetyMargin,
+            defaultTarget = max(safetyMargin + 15f, defaultAlt),
+            onApply = { mode, target ->
+                showAutoFix = false
+                vm.autoFix(mode, target)
+            },
+            onDismiss = { showAutoFix = false }
+        )
+    }
+    if (confirmTerrainWrite) {
+        HudConfirmDialog(
+            icon = Icons.Default.Terrain,
+            title = "Mission hits terrain",
+            message = "The planned flight path goes below the ground (${profile?.lowest?.clearance?.roundToInt()} m clearance). Raise the altitude of the red section before flying. Write anyway?",
+            confirmLabel = "WRITE ANYWAY",
+            confirmColor = HudDanger,
+            onConfirm = { confirmTerrainWrite = false; vm.writeToVehicle() },
+            onDismiss = { confirmTerrainWrite = false }
         )
     }
     if (confirmClearDrone) {
@@ -201,13 +325,39 @@ private fun MapControls(
     onToggleLayer: () -> Unit,
     onCenterDrone: (() -> Unit)?,
     onFitMission: () -> Unit,
+    rallyOn: Boolean,
+    onToggleRally: () -> Unit,
+    terrainOn: Boolean,
+    terrainAlert: Boolean,
+    onToggleTerrain: () -> Unit,
+    horizontal: Boolean = false,
     modifier: Modifier = Modifier
 ) {
-    Column(modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    val content: @Composable () -> Unit = {
         MapButton(if (addMode) Icons.Default.AddLocationAlt else Icons.Default.PanTool, if (addMode) "ADD" else "MOVE", addMode, onToggleAdd)
+        MapButton(Icons.Default.Flag, "RALLY", rallyOn, onToggleRally)
         MapButton(Icons.Default.Layers, layer.label.uppercase(), false, onToggleLayer)
         MapButton(Icons.Default.ZoomOutMap, "FIT", false, onFitMission)
         if (onCenterDrone != null) MapButton(Icons.Default.MyLocation, "DRONE", false, onCenterDrone)
+        Box {
+            MapButton(Icons.Default.Terrain, "TERRAIN", terrainOn, onToggleTerrain)
+            if (terrainAlert) {
+                // Red dot: part of the route is too close to the ground
+                Box(
+                    Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(4.dp)
+                        .size(10.dp)
+                        .clip(CircleShape)
+                        .background(HudDanger)
+                )
+            }
+        }
+    }
+    if (horizontal) {
+        Row(modifier, horizontalArrangement = Arrangement.spacedBy(6.dp)) { content() }
+    } else {
+        Column(modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) { content() }
     }
 }
 
@@ -265,6 +415,16 @@ private fun MissionPanel(
     linked: Boolean,
     isCopter: Boolean,
     vm: MissionViewModel,
+    terrainWarning: String?,
+    terrainCollides: Boolean,
+    onShowTerrain: () -> Unit,
+    rallyPoints: List<com.decouvertes.decoviews.model.RallyPoint>,
+    selectedRally: Long?,
+    rallyMode: Boolean,
+    onToggleRallyMode: () -> Unit,
+    droneHasPosition: Boolean,
+    onAutoFix: () -> Unit,
+    onWrite: () -> Unit,
     onSaveFile: () -> Unit,
     onLoadFile: () -> Unit,
     onStart: () -> Unit,
@@ -292,7 +452,7 @@ private fun MissionPanel(
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     PanelButton(Icons.Default.Download, "READ", linked && !busy, Modifier.weight(1f)) { vm.readFromVehicle() }
-                    PanelButton(Icons.Default.Upload, "WRITE", linked && !busy && items.isNotEmpty(), Modifier.weight(1f), highlight = true) { vm.writeToVehicle() }
+                    PanelButton(Icons.Default.Upload, "WRITE", linked && !busy && items.isNotEmpty(), Modifier.weight(1f), highlight = true) { onWrite() }
                     Box {
                         IconButton(onClick = { menuOpen = true }) { Icon(Icons.Default.MoreVert, "More mission options", tint = HudText) }
                         DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
@@ -345,6 +505,25 @@ private fun MissionPanel(
 
         // 4. Warnings
         item {
+            terrainWarning?.let { warning ->
+                val color = if (terrainCollides) HudDanger else HudWarn
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 8.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(color.copy(alpha = 0.15f))
+                        .border(1.dp, color.copy(alpha = 0.6f), RoundedCornerShape(10.dp))
+                        .padding(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(Icons.Default.Terrain, null, tint = color, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(warning, color = HudText, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                    TextButton(onClick = onShowTerrain) { Text("View", color = color) }
+                    TextButton(onClick = onAutoFix) { Text("Auto-fix", color = color, fontWeight = FontWeight.Bold) }
+                }
+            }
             if (isCopter && items.isNotEmpty() && items.first().commandId != MissionCommand.TAKEOFF.id) {
                 Row(
                     Modifier
@@ -365,7 +544,21 @@ private fun MissionPanel(
             }
         }
 
-        // 5. Items
+        // 5. Rally points
+        item {
+            RallySection(
+                points = rallyPoints,
+                selectedKey = selectedRally,
+                rallyMode = rallyMode,
+                onToggleRallyMode = onToggleRallyMode,
+                linked = linked,
+                busy = busy,
+                droneHasPosition = droneHasPosition,
+                vm = vm
+            )
+        }
+
+        // 6. Items
         itemsIndexed(items, key = { _, item -> item.key }) { index, item ->
             MissionRow(
                 index = index,
@@ -382,7 +575,7 @@ private fun MissionPanel(
 }
 
 /** Number of LazyColumn entries before the mission items. */
-private const val HEADER_ITEMS = 4
+private const val HEADER_ITEMS = 5
 
 @Composable
 private fun TransferStatus(transfer: MissionTransfer, onDismiss: () -> Unit) {
@@ -498,10 +691,12 @@ private fun ItemEditor(item: MissionItem, isFirst: Boolean, isLast: Boolean, vm:
             }, onPlus = {
                 vm.updateItem(item.key) { it.copy(altitude = it.altitude + 1) }
             })
+            // Range grows for high (e.g. terrain-fixed) altitudes so the slider isn't pinned
+            val sliderMax = max(150f, ceil(item.altitude / 50f) * 50f)
             Slider(
-                value = item.altitude.coerceIn(0f, 150f),
+                value = item.altitude.coerceIn(0f, sliderMax),
                 onValueChange = { v -> vm.updateItem(item.key) { it.copy(altitude = v.roundToInt().toFloat()) } },
-                valueRange = 0f..150f,
+                valueRange = 0f..sliderMax,
                 colors = sliderColors()
             )
         }
@@ -611,3 +806,90 @@ private fun rowSummary(item: MissionItem, previous: MissionItem?): String {
 }
 
 private fun formatParam(v: Float): String = if (v == v.roundToInt().toFloat()) "${v.roundToInt()}" else "%.1f".format(v)
+
+/** Lets the pilot pick how the mission is lifted clear of the terrain. */
+@Composable
+private fun AutoFixDialog(
+    safetyMargin: Float,
+    defaultTarget: Float,
+    onApply: (AutoFixMode, Float) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var mode by rememberSaveable { mutableStateOf(AutoFixMode.RAISE) }
+    var target by rememberSaveable { mutableFloatStateOf(defaultTarget.coerceIn(safetyMargin, 120f)) }
+    val margin = safetyMargin.roundToInt()
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = HudSurface,
+        icon = { Icon(Icons.Default.AutoFixHigh, contentDescription = null, tint = HudAccent) },
+        title = { Text("Fix terrain clearance", color = HudText, fontWeight = FontWeight.Bold) },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                FixOption(
+                    selected = mode == AutoFixMode.RAISE,
+                    title = "Raise waypoints",
+                    description = "Keeps your waypoints and raises only the ones that need it, just enough to stay at least $margin m above the ground everywhere.",
+                    onClick = { mode = AutoFixMode.RAISE }
+                )
+                FixOption(
+                    selected = mode == AutoFixMode.FOLLOW,
+                    title = "Follow terrain",
+                    description = "Adds waypoints along each leg so the drone stays about ${target.roundToInt()} m above the ground: it climbs over hills and drops back down in valleys. Best for long routes and height limits.",
+                    onClick = { mode = AutoFixMode.FOLLOW }
+                )
+                if (mode == AutoFixMode.FOLLOW) {
+                    Text("Height above ground: ${target.roundToInt()} m", color = HudText, style = MaterialTheme.typography.bodyMedium)
+                    Slider(
+                        value = target,
+                        onValueChange = { target = it.roundToInt().toFloat() },
+                        valueRange = safetyMargin.coerceAtMost(119f)..120f,
+                        colors = sliderColors()
+                    )
+                }
+                Text(
+                    "Trees, buildings and power lines are not in the terrain data, so keep the margin generous. You can undo the change.",
+                    color = HudTextMuted,
+                    style = MaterialTheme.typography.bodySmall
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onApply(mode, target) },
+                colors = ButtonDefaults.buttonColors(containerColor = HudAccent, contentColor = HudBackground)
+            ) { Text("FIX MISSION", fontWeight = FontWeight.Bold) }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel", color = HudText) } }
+    )
+}
+
+@Composable
+private fun FixOption(selected: Boolean, title: String, description: String, onClick: () -> Unit) {
+    val shape = RoundedCornerShape(12.dp)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .border(1.dp, if (selected) HudAccent else HudOutline, shape)
+            .background(if (selected) HudAccent.copy(alpha = 0.08f) else Color.Transparent)
+            .clickable(onClick = onClick)
+            .padding(10.dp),
+        verticalAlignment = Alignment.Top
+    ) {
+        RadioButton(
+            selected = selected,
+            onClick = onClick,
+            colors = RadioButtonDefaults.colors(selectedColor = HudAccent, unselectedColor = HudTextMuted),
+            modifier = Modifier.size(24.dp)
+        )
+        Spacer(Modifier.width(10.dp))
+        Column {
+            Text(title, color = HudText, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.bodyMedium)
+            Text(description, color = HudTextMuted, style = MaterialTheme.typography.bodySmall)
+        }
+    }
+}

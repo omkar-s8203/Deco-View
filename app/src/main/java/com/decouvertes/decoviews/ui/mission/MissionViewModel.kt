@@ -5,33 +5,51 @@ import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.decouvertes.decoviews.model.MissionCommand
+import com.decouvertes.decoviews.model.CMD_NAV_RALLY_POINT
 import com.decouvertes.decoviews.model.MissionItem
+import com.decouvertes.decoviews.model.RallyPoint
 import com.decouvertes.decoviews.model.MissionTransfer
 import com.decouvertes.decoviews.model.WaypointFile
 import com.decouvertes.decoviews.telemetry.BluetoothMavlinkManager
 import com.decouvertes.decoviews.telemetry.MissionManager
 import com.decouvertes.decoviews.telemetry.TelemetryRepository
 import com.decouvertes.decoviews.telemetry.VehicleModeMapper
+import com.decouvertes.decoviews.terrain.TerrainFixer
+import com.decouvertes.decoviews.terrain.TerrainPath
+import com.decouvertes.decoviews.terrain.TerrainProfile
+import com.decouvertes.decoviews.terrain.TerrainTiles
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import io.dronefleet.mavlink.common.MavCmd
+import io.dronefleet.mavlink.common.MavMissionType
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import javax.inject.Inject
+import kotlin.math.max
+import kotlin.math.roundToInt
 
-/** Editable mission plan plus transfers to/from the vehicle and .waypoints files. */
+/** Editable mission plan plus transfers to/from the vehicle, .waypoints files and the terrain profile. */
+@OptIn(FlowPreview::class)
 @HiltViewModel
 class MissionViewModel @Inject constructor(
     @ApplicationContext private val context: Context,
     private val missionManager: MissionManager,
     private val telemetryRepository: TelemetryRepository,
-    private val link: BluetoothMavlinkManager
+    private val link: BluetoothMavlinkManager,
+    private val terrainTiles: TerrainTiles
 ) : ViewModel() {
 
     private val _items = MutableStateFlow<List<MissionItem>>(emptyList())
@@ -233,4 +251,313 @@ class MissionViewModel @Inject constructor(
     fun consumeNotice() {
         _notice.value = null
     }
+
+    // --- Rally points ----------------------------------------------------------------
+
+    private val _rallyPoints = MutableStateFlow<List<RallyPoint>>(emptyList())
+    val rallyPoints: StateFlow<List<RallyPoint>> = _rallyPoints.asStateFlow()
+
+    private val _selectedRally = MutableStateFlow<Long?>(null)
+    val selectedRally: StateFlow<Long?> = _selectedRally.asStateFlow()
+
+    fun addRally(lat: Double, lon: Double) {
+        val point = RallyPoint(MissionItem.newKey(), lat, lon, _defaultAltitude.value)
+        _rallyPoints.update { it + point }
+        _selectedRally.value = point.key
+    }
+
+    /** Adds a rally point where the drone is now (e.g. a safe spot found while flying). */
+    fun addRallyAtDrone(): Boolean {
+        val s = telemetryRepository.droneState.value
+        if (!s.isConnected || !s.hasPosition) return false
+        addRally(s.latitude, s.longitude)
+        return true
+    }
+
+    fun selectRally(key: Long?) {
+        _selectedRally.value = key
+    }
+
+    fun moveRally(key: Long, lat: Double, lon: Double) =
+        _rallyPoints.update { list -> list.map { if (it.key == key) it.copy(latitude = lat, longitude = lon) else it } }
+
+    fun setRallyAltitude(key: Long, altitude: Float) =
+        _rallyPoints.update { list -> list.map { if (it.key == key) it.copy(altitude = altitude.coerceIn(5f, 500f)) else it } }
+
+    fun deleteRally(key: Long) {
+        _rallyPoints.update { list -> list.filterNot { it.key == key } }
+        if (_selectedRally.value == key) _selectedRally.value = null
+    }
+
+    fun readRallyFromVehicle() {
+        viewModelScope.launch {
+            val result = missionManager.download(MavMissionType.MAV_MISSION_TYPE_RALLY) ?: return@launch
+            _rallyPoints.value = result.items
+                .filter { !(it.latitude == 0.0 && it.longitude == 0.0) }
+                .map { RallyPoint(it.key, it.latitude, it.longitude, it.altitude) }
+            _selectedRally.value = null
+        }
+    }
+
+    fun writeRallyToVehicle() {
+        val items = _rallyPoints.value.map {
+            MissionItem(
+                key = it.key,
+                commandId = CMD_NAV_RALLY_POINT,
+                latitude = it.latitude,
+                longitude = it.longitude,
+                altitude = it.altitude,
+                frame = MissionItem.FRAME_GLOBAL_RELATIVE_ALT
+            )
+        }
+        viewModelScope.launch { missionManager.upload(items, 0.0, 0.0, MavMissionType.MAV_MISSION_TYPE_RALLY) }
+    }
+
+    fun clearRallyOnVehicle() {
+        viewModelScope.launch { missionManager.clear(MavMissionType.MAV_MISSION_TYPE_RALLY) }
+    }
+
+    // --- Terrain profile -------------------------------------------------------------
+
+    /** Minimum height above ground the pilot wants while cruising (m). */
+    private val _safetyMargin = MutableStateFlow(15f)
+    val safetyMargin: StateFlow<Float> = _safetyMargin.asStateFlow()
+
+    fun setSafetyMargin(m: Float) {
+        _safetyMargin.value = m.coerceIn(0f, 100f)
+    }
+
+    private val _terrain = MutableStateFlow<TerrainState>(TerrainState.Empty)
+    val terrain: StateFlow<TerrainState> = _terrain.asStateFlow()
+
+    /** Home used for the profile: the vehicle's home, else the planned one. */
+    private val profileHome = combine(
+        telemetryRepository.droneState
+            .map { if (it.isConnected && it.hasHome) it.homeLatitude to it.homeLongitude else null }
+            .distinctUntilChanged(),
+        _plannedHome
+    ) { live, planned -> live ?: planned }
+
+    init {
+        // Recompute shortly after the plan settles; a newer plan cancels the running job
+        viewModelScope.launch {
+            combine(_items, profileHome, _safetyMargin) { items, home, margin -> Triple(items, home, margin) }
+                .debounce(400)
+                .collectLatest { (items, home, margin) -> _terrain.value = computeTerrain(items, home, margin.toDouble()) }
+        }
+    }
+
+    // --- Terrain auto-fix ------------------------------------------------------------
+
+    private val _autoFixing = MutableStateFlow(false)
+    val autoFixing: StateFlow<Boolean> = _autoFixing.asStateFlow()
+
+    /** Summary of the last auto-fix (shown with an Undo button). */
+    private val _autoFixResult = MutableStateFlow<AutoFixOutcome?>(null)
+    val autoFixResult: StateFlow<AutoFixOutcome?> = _autoFixResult.asStateFlow()
+
+    private var undoItems: List<MissionItem>? = null
+    private var fixedItems: List<MissionItem>? = null
+
+    init {
+        // Any edit after an auto-fix makes its Undo stale
+        viewModelScope.launch {
+            _items.collect { current ->
+                if (fixedItems != null && current !== fixedItems) {
+                    undoItems = null
+                    fixedItems = null
+                    _autoFixResult.value = null
+                }
+            }
+        }
+    }
+
+    /**
+     * Makes the mission clear the terrain by at least the safety margin.
+     * [AutoFixMode.RAISE] raises existing waypoints; [AutoFixMode.FOLLOW] adds waypoints so the
+     * drone keeps about [targetAgl] above the ground. Both finish with raise passes until every
+     * cruise point clears the margin, then verify the result.
+     */
+    fun autoFix(mode: AutoFixMode, targetAgl: Float) {
+        if (_autoFixing.value) return
+        viewModelScope.launch {
+            _autoFixing.value = true
+            try {
+                _autoFixResult.value = runAutoFix(mode, targetAgl.toDouble())
+            } finally {
+                _autoFixing.value = false
+            }
+        }
+    }
+
+    fun undoAutoFix() {
+        val previous = undoItems ?: return
+        undoItems = null
+        fixedItems = null
+        _autoFixResult.value = null
+        _items.value = previous
+    }
+
+    fun dismissAutoFixResult() {
+        _autoFixResult.value = null
+    }
+
+    private data class GroundedPath(
+        val nodes: List<com.decouvertes.decoviews.terrain.PathNode>,
+        val samples: List<TerrainPath.RawSample>,
+        val ground: List<Double>
+    )
+
+    /** Path samples for [list] plus the ground height (relative to home ground) under each. */
+    private suspend fun groundedPath(list: List<MissionItem>, home: Pair<Double, Double>?, homeElevation: Double): GroundedPath? {
+        val nodes = TerrainPath.build(list, home?.first, home?.second, homeElevation)
+        val (samples, _) = TerrainPath.sample(nodes)
+        if (samples.isEmpty()) return null
+        val elevations = terrainTiles.elevations(samples.map { it.lat to it.lon })
+        if (elevations.count { it == null } > elevations.size / 5) return null
+        var last = homeElevation
+        val ground = elevations.map { e -> ((e ?: last).also { last = it }) - homeElevation }
+        return GroundedPath(nodes, samples, ground)
+    }
+
+    private suspend fun runAutoFix(mode: AutoFixMode, targetAgl: Double): AutoFixOutcome {
+        val original = _items.value
+        val first = original.firstOrNull { it.isOnMap }
+            ?: return AutoFixOutcome("Add waypoints first.", success = false, canUndo = false)
+        val home = profileHome.first()
+        val start = home ?: (first.latitude to first.longitude)
+        val homeElevation = terrainTiles.elevations(listOf(start)).first()
+            ?: return AutoFixOutcome(TERRAIN_UNAVAILABLE, success = false, canUndo = false)
+        val margin = _safetyMargin.value.toDouble()
+
+        var list = original
+        var inserted = 0
+        if (mode == AutoFixMode.FOLLOW) {
+            val path = groundedPath(list, home, homeElevation)
+                ?: return AutoFixOutcome(TERRAIN_UNAVAILABLE, success = false, canUndo = false)
+            val follow = TerrainFixer.followTerrain(
+                list, path.nodes, path.samples, path.ground,
+                targetAgl = max(targetAgl, margin),
+                homeElevationAmsl = homeElevation
+            )
+            list = follow.items
+            inserted = follow.inserted
+        }
+
+        // Raise until nothing is short of the margin (each pass only ever raises)
+        var maxRaise = 0.0
+        var verified: GroundedPath? = null
+        for (pass in 0 until 12) {
+            val path = groundedPath(list, home, homeElevation)
+                ?: return AutoFixOutcome(TERRAIN_UNAVAILABLE, success = false, canUndo = false)
+            val raise = TerrainFixer.raiseWaypoints(list, path.nodes, path.samples, path.ground, margin, homeElevation)
+            if (raise.raisedCount == 0) {
+                verified = path
+                break
+            }
+            list = raise.items
+            maxRaise = max(maxRaise, raise.maxRaise)
+        }
+        val check = verified
+            ?: return AutoFixOutcome("Couldn't fully fix the terrain clearance. Check the red sections by hand.", success = false, canUndo = false)
+
+        val cruise = check.samples.indices.filter { check.samples[it].cruising }
+        val minClearance = cruise.minOfOrNull { check.samples[it].height - check.ground[it] }
+        val maxAgl = cruise.maxOfOrNull { check.samples[it].height - check.ground[it] } ?: 0.0
+        val originalByKey = original.associateBy { it.key }
+        val raisedCount = list.count { item -> originalByKey[item.key]?.let { it.altitude != item.altitude } == true }
+
+        if (inserted == 0 && raisedCount == 0) {
+            return AutoFixOutcome(
+                "No changes needed: the path already stays at least ${margin.roundToInt()} m above the ground.",
+                success = true, canUndo = false
+            )
+        }
+
+        undoItems = original
+        fixedItems = list
+        _items.value = list
+
+        val summary = buildString {
+            if (inserted > 0) append("Added $inserted terrain-following waypoints. ")
+            if (raisedCount > 0) {
+                append("Raised $raisedCount waypoint${if (raisedCount == 1) "" else "s"}")
+                if (mode == AutoFixMode.RAISE) append(" (up to +${maxRaise.roundToInt()} m)")
+                append(". ")
+            }
+            minClearance?.let { append("Minimum clearance now ${it.roundToInt()} m.") }
+            if (maxAgl > LEGAL_HEIGHT_M) {
+                append(" Highest point is ${maxAgl.roundToInt()} m above the ground: check your local height limit (often $LEGAL_HEIGHT_M m).")
+            }
+        }
+        return AutoFixOutcome(summary, success = true, canUndo = true, overHeightLimit = maxAgl > LEGAL_HEIGHT_M)
+    }
+
+    fun retryTerrain() {
+        viewModelScope.launch {
+            val home = profileHome.first()
+            _terrain.value = computeTerrain(_items.value, home, _safetyMargin.value.toDouble())
+        }
+    }
+
+    private suspend fun computeTerrain(items: List<MissionItem>, home: Pair<Double, Double>?, margin: Double): TerrainState {
+        val first = items.firstOrNull { it.isOnMap } ?: return TerrainState.Empty
+        // Keep showing the previous graph while updating (no flicker when editing)
+        if (_terrain.value !is TerrainState.Ready) _terrain.value = TerrainState.Loading
+        val start = home ?: (first.latitude to first.longitude)
+
+        val homeElevation = terrainTiles.elevations(listOf(start)).first()
+            ?: return TerrainState.Unavailable
+        val nodes = TerrainPath.build(items, home?.first, home?.second, homeElevation)
+        val (raw, marks) = TerrainPath.sample(nodes)
+        if ((raw.lastOrNull()?.distance ?: 0.0) > MAX_PROFILE_DISTANCE_M) return TerrainState.TooLong
+        val elevations = terrainTiles.elevations(raw.map { it.lat to it.lon })
+
+        // Tolerate a few missing points (fill from neighbours); give up if much is missing
+        if (elevations.count { it == null } > elevations.size / 5) return TerrainState.Unavailable
+        var last = homeElevation
+        val filled = elevations.map { e -> (e ?: last).also { last = it } }
+
+        val samples = raw.mapIndexed { i, r ->
+            TerrainProfile.Sample(
+                distance = r.distance,
+                lat = r.lat,
+                lon = r.lon,
+                terrain = filled[i] - homeElevation,
+                plan = r.height,
+                cruising = r.cruising
+            )
+        }
+        return TerrainState.Ready(TerrainProfile(samples, marks, homeElevation, margin))
+    }
 }
+
+/** Terrain profile status for the Mission tab. */
+sealed interface TerrainState {
+    /** No positioned items yet. */
+    data object Empty : TerrainState
+    data object Loading : TerrainState
+    /** Terrain data couldn't be downloaded (offline and not cached). */
+    data object Unavailable : TerrainState
+    data class Ready(val profile: TerrainProfile) : TerrainState
+    /** Path longer than [MAX_PROFILE_DISTANCE_M]: not a realistic drone mission. */
+    data object TooLong : TerrainState
+}
+
+const val MAX_PROFILE_DISTANCE_M = 100_000.0
+
+/** Common legal ceiling for drones (metres above ground) used for the auto-fix warning. */
+const val LEGAL_HEIGHT_M = 120
+
+private const val TERRAIN_UNAVAILABLE =
+    "Terrain data unavailable. Connect to the internet once to download it for this area."
+
+enum class AutoFixMode { RAISE, FOLLOW }
+
+/** Result of an auto-fix, shown under the terrain graph. */
+data class AutoFixOutcome(
+    val message: String,
+    val success: Boolean,
+    val canUndo: Boolean,
+    val overHeightLimit: Boolean = false
+)

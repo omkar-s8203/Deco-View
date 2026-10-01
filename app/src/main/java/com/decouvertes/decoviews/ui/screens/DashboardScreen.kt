@@ -41,6 +41,21 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.unit.DpSize
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import com.decouvertes.decoviews.ui.mission.MapLayer
+import com.decouvertes.decoviews.ui.mission.MapPosition
+import com.decouvertes.decoviews.ui.mission.MissionMap
+import com.decouvertes.decoviews.ui.mission.MissionMapCamera
+import com.decouvertes.decoviews.ui.mission.MissionViewModel
+import com.decouvertes.decoviews.ui.weather.WeatherChip
+import com.decouvertes.decoviews.ui.weather.WeatherDialog
+import com.decouvertes.decoviews.ui.weather.WeatherUi
+import com.decouvertes.decoviews.ui.weather.WeatherViewModel
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
@@ -62,6 +77,12 @@ import com.decouvertes.decoviews.ui.video.VideoViewModel
 import kotlinx.coroutines.delay
 
 private const val PREFS = "ui_prefs"
+private const val KEY_MINI_MAP = "mini_map_enabled"
+
+// Drawing layers on the camera screen (Compose adds chained zIndex values, so each set once)
+private const val Z_CORNER = 5f
+private const val Z_CORNER_TAP = 6f
+private const val Z_VEHICLE_SCREEN = 20f
 private const val KEY_GUIDE_SEEN = "guide_seen"
 private const val CONNECT_TIMEOUT_MS = 15_000L
 
@@ -100,6 +121,25 @@ fun DashboardScreen(
     var showControlPanel by rememberSaveable { mutableStateOf(false) }
     var controlsVisible by rememberSaveable { mutableStateOf(true) }
     var showGallery by remember { mutableStateOf(false) }
+
+    // Mission (shared with the Mission tab) for the mini-map route
+    val missionViewModel: MissionViewModel = hiltViewModel()
+    val missionItems by missionViewModel.items.collectAsState()
+    val plannedHome by missionViewModel.plannedHome.collectAsState()
+    val rallyPoints by missionViewModel.rallyPoints.collectAsState()
+
+    // Flying weather
+    val weatherViewModel: WeatherViewModel = hiltViewModel()
+    val weatherUi by weatherViewModel.ui.collectAsState()
+    val weatherPlace by weatherViewModel.place.collectAsState()
+    var showWeather by remember { mutableStateOf(false) }
+
+    // Mini-map: small map in the corner; tap to swap map and video
+    val uiPrefs = remember { context.getSharedPreferences("ui_prefs", Context.MODE_PRIVATE) }
+    var miniMapEnabled by remember { mutableStateOf(uiPrefs.getBoolean(KEY_MINI_MAP, true)) }
+    var mapMain by rememberSaveable { mutableStateOf(false) }
+    var followDrone by rememberSaveable { mutableStateOf(true) }
+    val miniMapCamera = remember { MissionMapCamera() }
     // Vehicle screen (Data / Control tabs); null = closed
     var vehicleTab by rememberSaveable { mutableStateOf<VehicleTab?>(null) }
     BackHandler(enabled = vehicleTab != null) { vehicleTab = null }
@@ -233,9 +273,24 @@ fun DashboardScreen(
             .fillMaxSize()
             .background(Color.Black)
     ) {
+        val safePadding = rememberSymmetricSafePadding()
+        val landscape = LocalConfiguration.current.screenWidthDp > LocalConfiguration.current.screenHeightDp
+        val smallSize = if (landscape) DpSize(200.dp, 124.dp) else DpSize(168.dp, 108.dp)
+        val mapActive = miniMapEnabled && !isInPip
+        val videoSmall = mapActive && mapMain
+        // Bottom-left corner window (inside the safe area)
+        val cornerWindow = Modifier
+            .align(Alignment.BottomStart)
+            .padding(safePadding)
+            .padding(8.dp)
+            .size(smallSize)
+            .clip(RoundedCornerShape(12.dp))
+            .border(1.5.dp, HudGlassBorder, RoundedCornerShape(12.dp))
+
         VideoPreviewRenderer(
             viewModel = videoViewModel,
-            modifier = Modifier.fillMaxSize(),
+            // zIndex values add up when chained, so each layer sets exactly one
+            modifier = if (videoSmall) cornerWindow.zIndex(Z_CORNER) else Modifier.fillMaxSize(),
             onPhotoResult = { saved ->
                 if (saved) {
                     flashTrigger++
@@ -245,6 +300,56 @@ fun DashboardScreen(
                 }
             }
         )
+
+        if (mapActive) {
+            val home = when {
+                droneState.isConnected && droneState.hasHome -> MapPosition(droneState.homeLatitude, droneState.homeLongitude)
+                plannedHome != null -> MapPosition(plannedHome!!.first, plannedHome!!.second)
+                else -> null
+            }
+            MissionMap(
+                items = missionItems,
+                selectedKey = null,
+                activeIndex = null,
+                home = home,
+                vehicle = if (droneState.isConnected && droneState.hasPosition)
+                    MapPosition(droneState.latitude, droneState.longitude, droneState.heading.toFloat()) else null,
+                layer = MapLayer.STREET,
+                camera = miniMapCamera,
+                onMapTap = { _, _ -> },
+                onItemTap = {},
+                onItemDragged = { _, _, _ -> },
+                rallyPoints = rallyPoints,
+                editable = false,
+                followVehicle = !mapMain || followDrone,
+                rememberCamera = false,
+                onUserGesture = { if (mapMain) followDrone = false },
+                modifier = if (mapMain) Modifier.fillMaxSize() else cornerWindow.zIndex(Z_CORNER)
+            )
+            // Tap target over the corner window: swap map and video
+            Box(
+                cornerWindow
+                    .zIndex(Z_CORNER_TAP)
+                    .clickable(onClickLabel = if (mapMain) "Show video full screen" else "Show map full screen") {
+                        mapMain = !mapMain
+                        if (mapMain) followDrone = true
+                    }
+            ) {
+                Row(
+                    Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(4.dp)
+                        .clip(RoundedCornerShape(50))
+                        .background(HudGlassStrong)
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(Icons.Default.OpenInFull, null, tint = HudText, modifier = Modifier.size(10.dp))
+                    Spacer(Modifier.width(3.dp))
+                    Text(if (mapMain) "VIDEO" else "MAP", color = HudText, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
 
         // Shutter flash
         Box(
@@ -263,16 +368,19 @@ fun DashboardScreen(
         } else {
             // Tapping empty video area toggles the controls (clean view).
             // Buttons drawn above this layer receive their own taps first.
-            Box(
-                Modifier
-                    .fillMaxSize()
-                    .pointerInput(Unit) {
-                        detectTapGestures(onTap = {
-                            controlsVisible = !controlsVisible
-                            if (!controlsVisible) show("Tap anywhere to show the controls")
-                        })
-                    }
-            )
+            // Not over the full-screen map: it needs its touches for panning.
+            if (!videoSmall) {
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .pointerInput(Unit) {
+                            detectTapGestures(onTap = {
+                                controlsVisible = !controlsVisible
+                                if (!controlsVisible) show("Tap anywhere to show the controls")
+                            })
+                        }
+                )
+            }
 
             AnimatedVisibility(visible = controlsVisible, enter = fadeIn(), exit = fadeOut()) {
                 Box(Modifier.fillMaxSize()) {
@@ -294,7 +402,26 @@ fun DashboardScreen(
                 }
             }
 
-            if (!isStreaming) {
+            if (videoSmall) {
+                // Full-screen map: offer to re-centre after the pilot panned away
+                if (!followDrone && droneState.isConnected && droneState.hasPosition) {
+                    Surface(
+                        onClick = { followDrone = true },
+                        shape = RoundedCornerShape(50),
+                        color = HudAccent,
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(safePadding)
+                            .padding(bottom = 16.dp)
+                    ) {
+                        Row(Modifier.padding(horizontal = 14.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Default.MyLocation, null, tint = HudBackground, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("FOLLOW DRONE", color = HudBackground, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                        }
+                    }
+                }
+            } else if (!isStreaming) {
                 NoSignalPanel(
                     usbDevices = usbDevices,
                     onGrant = { usbViewModel.requestPermission(it) },
@@ -326,6 +453,8 @@ fun DashboardScreen(
                 val osdEnd by animateDpAsState(if (controlsVisible) 64.dp else 0.dp, label = "osdEnd")
                 OsdOverlay(
                     droneState = droneState,
+                    bottomLeftReserved = if (mapActive) smallSize.height + 8.dp else 0.dp,
+                    plates = videoSmall,
                     modifier = Modifier
                         .fillMaxSize()
                         .padding(start = osdStart, top = osdTop, end = osdEnd)
@@ -344,6 +473,8 @@ fun DashboardScreen(
                             isRecording = isRecording,
                             recordingSeconds = recordingSeconds,
                             isProcessingVideo = isProcessingVideo,
+                            weatherUi = weatherUi,
+                            onWeatherClick = { showWeather = true },
                             panelOpen = showControlPanel,
                             onTogglePanel = { showControlPanel = !showControlPanel },
                             onOpenData = { vehicleTab = VehicleTab.DATA },
@@ -425,6 +556,13 @@ fun DashboardScreen(
                             onMission = { vehicleTab = VehicleTab.MISSION },
                             voiceEnabled = voiceEnabled,
                             voiceAvailable = voiceAvailable,
+                            miniMapEnabled = miniMapEnabled,
+                            onToggleMiniMap = {
+                                miniMapEnabled = !miniMapEnabled
+                                if (!miniMapEnabled) mapMain = false
+                                uiPrefs.edit().putBoolean(KEY_MINI_MAP, miniMapEnabled).apply()
+                            },
+                            onWeather = { showWeather = true },
                             onToggleVoice = {
                                 val on = !voiceEnabled
                                 mavlinkViewModel.setVoiceAlerts(on)
@@ -495,7 +633,8 @@ fun DashboardScreen(
         AnimatedVisibility(
             visible = vehicleTab != null,
             enter = slideInVertically { it } + fadeIn(),
-            exit = slideOutVertically { it } + fadeOut()
+            exit = slideOutVertically { it } + fadeOut(),
+            modifier = Modifier.zIndex(Z_VEHICLE_SCREEN)
         ) {
             VehicleScreen(
                 tab = vehicleTab ?: lastVehicleTab[0],
@@ -505,6 +644,18 @@ fun DashboardScreen(
                 isConnecting = isConnecting,
                 onConnect = ::onLinkChipClick,
                 onBack = { vehicleTab = null }
+            )
+        }
+
+        if (showWeather) {
+            WeatherDialog(
+                ui = weatherUi,
+                place = weatherPlace,
+                hasLocationPermission = weatherViewModel.hasLocationPermission,
+                onRefresh = { weatherViewModel.refreshNow() },
+                onUsePhoneLocation = { weatherViewModel.usePhoneLocation() },
+                onMaxWindChange = { weatherViewModel.setMaxWind(it) },
+                onDismiss = { showWeather = false }
             )
         }
 
@@ -521,6 +672,8 @@ private fun TopStatusBar(
     isRecording: Boolean,
     recordingSeconds: Long,
     isProcessingVideo: Boolean,
+    weatherUi: WeatherUi,
+    onWeatherClick: () -> Unit,
     panelOpen: Boolean,
     onTogglePanel: () -> Unit,
     onOpenData: () -> Unit,
@@ -544,9 +697,15 @@ private fun TopStatusBar(
             compact = compact,
             onClick = onTogglePanel
         )
-        PillButton(icon = Icons.Default.Dashboard, label = "DATA", active = false, compact = compact, onClick = onOpenData)
-        PillButton(icon = Icons.Default.Gamepad, label = "CONTROL", active = false, compact = compact, onClick = onOpenControl)
-        PillButton(icon = Icons.Default.Map, label = "MISSION", active = false, compact = compact, onClick = onOpenMission)
+        if (compact) {
+            // Narrow screens: one VEHICLE button (Data / Control / Mission tabs inside)
+            // leaves room for the link and weather chips
+            PillButton(icon = Icons.Default.Dashboard, label = "VEHICLE", active = false, compact = true, onClick = onOpenData)
+        } else {
+            PillButton(icon = Icons.Default.Dashboard, label = "DATA", active = false, compact = false, onClick = onOpenData)
+            PillButton(icon = Icons.Default.Gamepad, label = "CONTROL", active = false, compact = false, onClick = onOpenControl)
+            PillButton(icon = Icons.Default.Map, label = "MISSION", active = false, compact = false, onClick = onOpenMission)
+        }
 
         Row(
             modifier = Modifier
@@ -578,6 +737,7 @@ private fun TopStatusBar(
                     StatusChip(icon = Icons.Default.HourglassEmpty, text = "WAITING FOR DRONE", color = HudTextMuted)
                 }
             }
+            WeatherChip(weatherUi, onClick = onWeatherClick)
         }
 
         if (isProcessingVideo && !isRecording) {
@@ -731,6 +891,9 @@ private fun CameraSidebar(
     voiceEnabled: Boolean,
     voiceAvailable: Boolean,
     onToggleVoice: () -> Unit,
+    miniMapEnabled: Boolean,
+    onToggleMiniMap: () -> Unit,
+    onWeather: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     var moreOpen by remember { mutableStateOf(false) }
@@ -784,6 +947,19 @@ private fun CameraSidebar(
                 MoreMenuItem(Icons.Default.Dashboard, "Vehicle data") { moreOpen = false; onVehicleData() }
                 MoreMenuItem(Icons.Default.Gamepad, "Drone control") { moreOpen = false; onDroneControl() }
                 MoreMenuItem(Icons.Default.Map, "Mission planner") { moreOpen = false; onMission() }
+                MoreMenuItem(Icons.Default.Air, "Flying weather") { moreOpen = false; onWeather() }
+                DropdownMenuItem(
+                    text = { Text("Mini-map", color = HudText) },
+                    leadingIcon = { Icon(Icons.Default.PictureInPictureAlt, contentDescription = null, tint = HudAccent) },
+                    trailingIcon = {
+                        Switch(
+                            checked = miniMapEnabled,
+                            onCheckedChange = null,
+                            colors = SwitchDefaults.colors(checkedThumbColor = HudBackground, checkedTrackColor = HudAccent)
+                        )
+                    },
+                    onClick = onToggleMiniMap
+                )
                 DropdownMenuItem(
                     text = {
                         Text(
@@ -875,8 +1051,10 @@ private fun QuickGuideDialog(onDismiss: () -> Unit) {
             ) {
                 GuideRow(Icons.Default.Usb, "Video", "Plug the video receiver into USB and allow access when asked. The live feed appears automatically.")
                 GuideRow(Icons.Default.Bluetooth, "Connect", "Tap CONNECT in the top bar to link to the drone's telemetry over Bluetooth.")
+                GuideRow(Icons.Default.Air, "Flying weather", "The wind chip in the top bar shows GOOD, CAUTION or DON'T FLY colours. Tap it for wind at drone height, gusts, rain and the next hours.")
+                GuideRow(Icons.Default.PictureInPictureAlt, "Mini-map", "The small map in the corner shows the drone, home and your mission. Tap it to swap map and video; turn it off under MORE.")
                 GuideRow(Icons.AutoMirrored.Filled.VolumeUp, "Voice alerts", "The phone announces battery levels, lost link, lost GPS, lost video, mode changes and autopilot failsafes. Turn them on or off under MORE.")
-                GuideRow(Icons.Default.Map, "Mission", "Tap MISSION to plan waypoints on the map, write them to the drone and start the mission. Missions can be saved as Mission Planner .waypoints files.")
+                GuideRow(Icons.Default.Map, "Mission", "Tap MISSION to plan waypoints on the map, write them to the drone and start the mission. Tap TERRAIN on the map to check ground clearance along the route, and RALLY to add safe spots for RTL to fly to instead of home. Missions can be saved as Mission Planner .waypoints files.")
                 GuideRow(Icons.Default.Gamepad, "Drone control", "Tap CONTROL to change flight modes, test motors, calibrate sensors and more.")
                 GuideRow(Icons.Default.Dashboard, "Vehicle data", "Tap DATA for full telemetry: GPS, battery, sensor health, EKF, vibration, RC input, mission, ADS-B and autopilot messages.")
                 GuideRow(Icons.Default.Flight, "Fly", "Tap FLIGHT to open the flight controls. Press and hold ARM for 1 second to arm. Takeoff, Land and RTL ask before they run.")

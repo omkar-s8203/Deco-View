@@ -67,47 +67,53 @@ class MissionManager @Inject constructor(
 
     // --- Download ----------------------------------------------------------------
 
-    suspend fun download(): Downloaded? = mutex.withLock {
+    /**
+     * Reads the vehicle's mission ([type] = MISSION, item 0 is home) or its rally points
+     * ([type] = RALLY, no home item).
+     */
+    suspend fun download(type: MavMissionType = MavMissionType.MAV_MISSION_TYPE_MISSION): Downloaded? = mutex.withLock {
         if (!link.isLinkOpen) return fail("Not connected")
         drain()
-        _transfer.value = MissionTransfer.InProgress("Reading mission", 0, 0)
+        val what = noun(type)
+        val hasHome = type == MavMissionType.MAV_MISSION_TYPE_MISSION
+        _transfer.value = MissionTransfer.InProgress("Reading $what", 0, 0)
 
         val requestList = MissionRequestList.builder()
             .targetSystem(TARGET_SYSTEM).targetComponent(TARGET_COMPONENT)
-            .missionType(MavMissionType.MAV_MISSION_TYPE_MISSION)
+            .missionType(type)
             .build()
-        val count = exchange(requestList) { it as? MissionCount }?.count()
+        val count = exchange(requestList) { (it as? MissionCount)?.takeIf { c -> typeOf(c.missionType()) == type } }?.count()
             ?: return fail("No reply from the drone")
 
         var homeLat: Double? = null
         var homeLon: Double? = null
         val items = mutableListOf<PlanItem>()
         for (seq in 0 until count) {
-            _transfer.value = MissionTransfer.InProgress("Reading mission", seq, count)
+            _transfer.value = MissionTransfer.InProgress("Reading $what", seq, count)
             val request = MissionRequestInt.builder()
                 .targetSystem(TARGET_SYSTEM).targetComponent(TARGET_COMPONENT)
                 .seq(seq)
-                .missionType(MavMissionType.MAV_MISSION_TYPE_MISSION)
+                .missionType(type)
                 .build()
             val item = exchange(request) { msg ->
                 when {
-                    msg is MissionItemInt && msg.seq() == seq -> msg.toPlanItem()
-                    msg is MissionItem && msg.seq() == seq -> msg.toPlanItem()
+                    msg is MissionItemInt && msg.seq() == seq && typeOf(msg.missionType()) == type -> msg.toPlanItem()
+                    msg is MissionItem && msg.seq() == seq && typeOf(msg.missionType()) == type -> msg.toPlanItem()
                     else -> null
                 }
             } ?: return fail("Timed out reading item $seq of $count")
 
-            if (seq == 0) {
+            if (hasHome && seq == 0) {
                 homeLat = item.latitude
                 homeLon = item.longitude
             } else {
                 items += item
             }
         }
-        link.send(ack(MavMissionResult.MAV_MISSION_ACCEPTED))
-        logger.logTelemetry("Mission downloaded: ${items.size} items")
+        link.send(ack(MavMissionResult.MAV_MISSION_ACCEPTED, type))
+        logger.logTelemetry("Downloaded $what: ${items.size} items")
         _transfer.value = MissionTransfer.Finished(
-            if (items.isEmpty()) "The drone has no mission" else "Read ${items.size} items from the drone"
+            if (items.isEmpty()) "The drone has no $what" else "Read ${items.size} ${if (hasHome) "items" else what} from the drone"
         )
         Downloaded(homeLat, homeLon, items)
     }
@@ -115,20 +121,29 @@ class MissionManager @Inject constructor(
     // --- Upload ------------------------------------------------------------------
 
     /**
-     * Uploads [items] (home is sent as item 0 at [homeLat]/[homeLon]; ArduPilot replaces
-     * it with its real home). Returns true when the vehicle accepted the mission.
+     * Uploads [items]. For a mission, home is sent as item 0 at [homeLat]/[homeLon] (ArduPilot
+     * replaces it with its real home); rally points ([type] = RALLY) have no home item.
+     * Returns true when the vehicle accepted the list.
      */
-    suspend fun upload(items: List<PlanItem>, homeLat: Double, homeLon: Double): Boolean = mutex.withLock {
+    suspend fun upload(
+        items: List<PlanItem>,
+        homeLat: Double,
+        homeLon: Double,
+        type: MavMissionType = MavMissionType.MAV_MISSION_TYPE_MISSION
+    ): Boolean = mutex.withLock {
         if (!link.isLinkOpen) return failUpload("Not connected")
         drain()
-        val all = listOf(PlanItem(key = 0, commandId = 16 /* NAV_WAYPOINT */, latitude = homeLat, longitude = homeLon, frame = PlanItem.FRAME_GLOBAL)) + items
+        val what = noun(type)
+        val all = if (type == MavMissionType.MAV_MISSION_TYPE_MISSION) {
+            listOf(PlanItem(key = 0, commandId = 16 /* NAV_WAYPOINT */, latitude = homeLat, longitude = homeLon, frame = PlanItem.FRAME_GLOBAL)) + items
+        } else items
         val total = all.size
-        _transfer.value = MissionTransfer.InProgress("Writing mission", 0, total)
+        _transfer.value = MissionTransfer.InProgress("Writing $what", 0, total)
 
         var lastSent: Any = MissionCount.builder()
             .targetSystem(TARGET_SYSTEM).targetComponent(TARGET_COMPONENT)
             .count(total)
-            .missionType(MavMissionType.MAV_MISSION_TYPE_MISSION)
+            .missionType(type)
             .build()
         link.send(lastSent)
 
@@ -142,24 +157,26 @@ class MissionManager @Inject constructor(
                 continue
             }
             val seq = when (msg) {
-                is MissionRequestInt -> msg.seq()
-                is MissionRequest -> msg.seq()
+                is MissionRequestInt -> if (typeOf(msg.missionType()) == type) msg.seq() else continue
+                is MissionRequest -> if (typeOf(msg.missionType()) == type) msg.seq() else continue
                 is MissionAck -> {
+                    if (typeOf(msg.missionType()) != type) continue
                     val result = msg.type().entry()
                     return if (result == MavMissionResult.MAV_MISSION_ACCEPTED) {
-                        logger.logTelemetry("Mission uploaded: ${items.size} items")
-                        _transfer.value = MissionTransfer.Finished("Wrote ${items.size} items to the drone")
+                        logger.logTelemetry("Uploaded $what: ${items.size} items")
+                        val unit = if (type == MavMissionType.MAV_MISSION_TYPE_MISSION) "items" else what
+                        _transfer.value = MissionTransfer.Finished("Wrote ${items.size} $unit to the drone")
                         true
                     } else {
-                        failUpload("Drone rejected the mission: ${result?.name?.removePrefix("MAV_MISSION_")?.lowercase()?.replace('_', ' ') ?: msg.type().value()}")
+                        failUpload("Drone rejected the $what: ${result?.name?.removePrefix("MAV_MISSION_")?.lowercase()?.replace('_', ' ') ?: msg.type().value()}")
                     }
                 }
                 else -> continue
             }
             if (seq !in all.indices) return failUpload("Drone asked for an invalid item ($seq)")
             retries = 0
-            _transfer.value = MissionTransfer.InProgress("Writing mission", seq + 1, total)
-            lastSent = all[seq].toMavlink(seq)
+            _transfer.value = MissionTransfer.InProgress("Writing $what", seq + 1, total)
+            lastSent = all[seq].toMavlink(seq, type)
             link.send(lastSent)
         }
         @Suppress("UNREACHABLE_CODE") false
@@ -167,20 +184,22 @@ class MissionManager @Inject constructor(
 
     // --- Clear -------------------------------------------------------------------
 
-    suspend fun clear(): Boolean = mutex.withLock {
+    suspend fun clear(type: MavMissionType = MavMissionType.MAV_MISSION_TYPE_MISSION): Boolean = mutex.withLock {
         if (!link.isLinkOpen) return failUpload("Not connected")
         drain()
-        _transfer.value = MissionTransfer.InProgress("Clearing mission", 0, 0)
+        val what = noun(type)
+        _transfer.value = MissionTransfer.InProgress("Clearing $what", 0, 0)
         val clear = MissionClearAll.builder()
             .targetSystem(TARGET_SYSTEM).targetComponent(TARGET_COMPONENT)
-            .missionType(MavMissionType.MAV_MISSION_TYPE_MISSION)
+            .missionType(type)
             .build()
-        val ack = exchange(clear) { it as? MissionAck } ?: return failUpload("No reply from the drone")
+        val ack = exchange(clear) { (it as? MissionAck)?.takeIf { a -> typeOf(a.missionType()) == type } }
+            ?: return failUpload("No reply from the drone")
         return if (ack.type().entry() == MavMissionResult.MAV_MISSION_ACCEPTED) {
-            _transfer.value = MissionTransfer.Finished("Mission cleared on the drone")
+            _transfer.value = MissionTransfer.Finished("Cleared the $what on the drone")
             true
         } else {
-            failUpload("Drone refused to clear the mission")
+            failUpload("Drone refused to clear the $what")
         }
     }
 
@@ -212,11 +231,21 @@ class MissionManager @Inject constructor(
         while (incoming.tryReceive().isSuccess) Unit
     }
 
-    private fun ack(result: MavMissionResult) = MissionAck.builder()
+    private fun ack(result: MavMissionResult, type: MavMissionType) = MissionAck.builder()
         .targetSystem(TARGET_SYSTEM).targetComponent(TARGET_COMPONENT)
         .type(result)
-        .missionType(MavMissionType.MAV_MISSION_TYPE_MISSION)
+        .missionType(type)
         .build()
+
+    /** Mission type of a message; MAVLink 1 messages have no field and mean MISSION. */
+    private fun typeOf(value: EnumValue<MavMissionType>?): MavMissionType =
+        value?.entry() ?: MavMissionType.MAV_MISSION_TYPE_MISSION
+
+    private fun noun(type: MavMissionType) = when (type) {
+        MavMissionType.MAV_MISSION_TYPE_RALLY -> "rally points"
+        MavMissionType.MAV_MISSION_TYPE_FENCE -> "geofence"
+        else -> "mission"
+    }
 
     private fun fail(message: String): Downloaded? {
         logger.logTelemetry("Mission download failed: $message")
@@ -230,18 +259,18 @@ class MissionManager @Inject constructor(
         return false
     }
 
-    private fun PlanItem.toMavlink(seq: Int): MissionItemInt = MissionItemInt.builder()
+    private fun PlanItem.toMavlink(seq: Int, type: MavMissionType): MissionItemInt = MissionItemInt.builder()
         .targetSystem(TARGET_SYSTEM).targetComponent(TARGET_COMPONENT)
         .seq(seq)
         .frame(EnumValue.create<MavFrame>(MavFrame::class.java, if (frame == PlanItem.FRAME_GLOBAL_RELATIVE_ALT) PlanItem.FRAME_GLOBAL_RELATIVE_ALT_INT else frame))
         .command(EnumValue.create<MavCmd>(MavCmd::class.java, commandId))
-        .current(if (seq == 0) 1 else 0)
+        .current(if (seq == 0 && type == MavMissionType.MAV_MISSION_TYPE_MISSION) 1 else 0)
         .autocontinue(1)
         .param1(param1).param2(param2).param3(param3).param4(param4)
         .x((latitude * 1e7).roundToInt())
         .y((longitude * 1e7).roundToInt())
         .z(altitude)
-        .missionType(MavMissionType.MAV_MISSION_TYPE_MISSION)
+        .missionType(type)
         .build()
 
     private fun MissionItemInt.toPlanItem() = PlanItem(

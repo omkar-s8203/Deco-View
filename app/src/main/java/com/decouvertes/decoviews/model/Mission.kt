@@ -71,6 +71,22 @@ data class MissionItem(
     }
 }
 
+/**
+ * ArduPilot rally point: an alternative place for RTL (and failsafes) to fly to.
+ * RTL goes to the closest rally point, or home if that is closer (RALLY_INCL_HOME).
+ * Altitude is relative to home.
+ */
+@Immutable
+data class RallyPoint(
+    val key: Long,
+    val latitude: Double,
+    val longitude: Double,
+    val altitude: Float
+)
+
+/** MAV_CMD_NAV_RALLY_POINT, used for rally items in the mission protocol. */
+const val CMD_NAV_RALLY_POINT = 5100
+
 /** Progress of a mission upload/download with the vehicle. */
 sealed interface MissionTransfer {
     data object Idle : MissionTransfer

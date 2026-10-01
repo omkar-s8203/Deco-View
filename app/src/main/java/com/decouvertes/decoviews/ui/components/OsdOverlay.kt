@@ -25,6 +25,7 @@ import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.decouvertes.decoviews.model.DroneState
@@ -66,14 +67,24 @@ private val OsdTag = TextStyle(
  * The caller positions it inside the area not covered by app controls.
  */
 @Composable
-fun OsdOverlay(droneState: DroneState, modifier: Modifier = Modifier) {
+fun OsdOverlay(
+    droneState: DroneState,
+    modifier: Modifier = Modifier,
+    bottomLeftReserved: Dp = 0.dp,
+    /** Dark plates behind each block: for bright backgrounds such as the full-screen map. */
+    plates: Boolean = false
+) {
+    // Plate modifier (no-op over video, where the text halo is enough)
+    val plate: Modifier = if (plates) Modifier.hudGlass(strong = true).padding(horizontal = 8.dp, vertical = 6.dp) else Modifier
     val live = droneState.isConnected
     BoxWithConstraints(modifier = modifier) {
         val compact = maxWidth < 520.dp
+        // Mid-left is taken by the raised GPS block when a corner window is shown
+        val mavInTopBlock = compact || bottomLeftReserved > 0.dp
 
         // Top-left: distance to home, altitude, speed, throttle
         Column(
-            modifier = Modifier.align(Alignment.TopStart),
+            modifier = Modifier.align(Alignment.TopStart).then(plate),
             verticalArrangement = Arrangement.spacedBy(2.dp)
         ) {
             OsdRow(Icons.Default.Home, "HOME", droneState.distanceToHome?.takeIf { live }?.let { formatDistance(it) }, "")
@@ -84,11 +95,11 @@ fun OsdOverlay(droneState: DroneState, modifier: Modifier = Modifier) {
         }
 
         // Top-centre: arrow pointing home relative to where the nose points
-        HomeArrow(droneState = droneState, live = live, modifier = Modifier.align(Alignment.TopCenter))
+        HomeArrow(droneState = droneState, live = live, modifier = Modifier.align(Alignment.TopCenter).then(plate))
 
         // Top-right: battery and link quality
         Column(
-            modifier = Modifier.align(Alignment.TopEnd),
+            modifier = Modifier.align(Alignment.TopEnd).then(plate),
             horizontalAlignment = Alignment.End,
             verticalArrangement = Arrangement.spacedBy(2.dp)
         ) {
@@ -115,21 +126,19 @@ fun OsdOverlay(droneState: DroneState, modifier: Modifier = Modifier) {
                     style = OsdValue.copy(fontSize = 13.sp, color = if (!live) NoData else if (droneState.rssi > 30) HudText else HudDanger)
                 )
             }
-            if (compact) MavStatus(droneState, live)
+            if (mavInTopBlock) MavStatus(droneState, live)
         }
 
         // Mid-height: link status (left) and vertical speed (right). On narrow screens these
         // join the top blocks instead, so they don't collide with centered cards.
-        if (!compact) {
-            MavStatus(droneState, live, Modifier.align(Alignment.CenterStart))
-            ClimbRate(droneState, live, Modifier.align(Alignment.CenterEnd))
-        }
+        if (!mavInTopBlock) MavStatus(droneState, live, Modifier.align(Alignment.CenterStart).then(plate))
+        if (!compact) ClimbRate(droneState, live, Modifier.align(Alignment.CenterEnd).then(plate))
 
         // Bottom: GPS on the left, mode/heading/compass on the right.
         // On narrow (portrait) screens the compass goes on its own row above the GPS block.
         if (compact) {
             Column(
-                modifier = Modifier.align(Alignment.BottomStart).fillMaxWidth(),
+                modifier = Modifier.align(Alignment.BottomStart).fillMaxWidth().padding(bottom = bottomLeftReserved).then(plate),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 ModeAndHeading(droneState, live, Modifier.align(Alignment.End))
@@ -137,9 +146,9 @@ fun OsdOverlay(droneState: DroneState, modifier: Modifier = Modifier) {
                 GpsBlock(droneState, live)
             }
         } else {
-            GpsBlock(droneState, live, Modifier.align(Alignment.BottomStart))
+            GpsBlock(droneState, live, Modifier.align(Alignment.BottomStart).padding(bottom = bottomLeftReserved).then(plate))
             Column(
-                modifier = Modifier.align(Alignment.BottomEnd),
+                modifier = Modifier.align(Alignment.BottomEnd).then(plate),
                 horizontalAlignment = Alignment.End,
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
